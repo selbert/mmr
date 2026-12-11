@@ -1,5 +1,7 @@
 # E-Invoice & Business Document Converter Platform
 
+[![CI](https://github.com/selbert/mmr/actions/workflows/ci.yml/badge.svg)](https://github.com/selbert/mmr/actions/workflows/ci.yml)
+
 A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming electronic invoices and converts them to an equivalent document in any supported target format via an EN 16931-inspired canonical hub-and-spoke model — with transparent loss-of-fidelity diagnostics and first-class extensibility for **Orders** and future business documents.
 
 ## Supported Formats
@@ -37,6 +39,9 @@ A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming 
 # Run full test suite (includes 7x7 conversion matrix & REST integration tests)
 ./mvnw test
 
+# Run the full suite including the packaged-application integration tests
+./mvnw verify -DskipITs=false
+
 # Start Quarkus 4 dev mode (hot reload + Swagger UI)
 ./mvnw quarkus:dev
 ```
@@ -45,6 +50,46 @@ Once running:
 - **Swagger UI**: http://localhost:8080/q/swagger-ui
 - **OpenAPI Spec**: http://localhost:8080/q/openapi
 - **Health**: http://localhost:8080/q/health
+
+## Docker
+
+Pre-built images are published to GitHub Container Registry on every push to `main` and on version tags (`v*`); the native image is only built on `main`, tags, and manual workflow runs, because the GraalVM container build is slow.
+
+| Image | Tag | Description |
+| --- | --- | --- |
+| `ghcr.io/selbert/mmr` | `latest`, `sha-<short>`, `<version>` | JVM (fast-jar) image |
+| `ghcr.io/selbert/mmr` | `native-latest`, `native-<version>` | GraalVM native image |
+
+```bash
+# JVM image
+docker run -p 8080:8080 ghcr.io/selbert/mmr:latest
+
+# Native image (fast startup, low memory)
+docker run -p 8080:8080 ghcr.io/selbert/mmr:native-latest
+
+# Health check
+curl http://localhost:8080/q/health
+```
+
+Build the images locally:
+
+```bash
+# JVM image (requires a packaged build first)
+./mvnw package -DskipTests
+docker build -f src/main/docker/Dockerfile.jvm -t ghcr.io/selbert/mmr:latest .
+
+# Native image (GraalVM container build)
+./mvnw package -Pnative -Dquarkus.native.container-build=true -DskipTests
+docker build -f src/main/docker/Dockerfile.native -t ghcr.io/selbert/mmr:native-latest .
+```
+
+## Payload Limit
+
+Incoming documents are limited to **10 MiB** by default. Larger payloads are rejected with HTTP `413 PAYLOAD_TOO_LARGE` before format detection or parsing, on all raw-body endpoints (`/detect`, `/parse`, `/validate`, `/convert`), on the decoded body of `/convert/detailed`, and on uploaded files via `/convert/upload`. Configure the limit in bytes with:
+
+```properties
+app.max-payload-bytes=10485760
+```
 
 ## REST API Quick Examples
 

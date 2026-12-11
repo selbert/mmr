@@ -1,0 +1,13 @@
+# Native image for the E-Invoice Converter Platform (GraalVM native binary).
+# Build the binary first: ./mvnw package -Pnative -Dquarkus.native.container-build=true -DskipTests
+# Then: docker build -f src/main/docker/Dockerfile.native -t ghcr.io/selbert/mmr:native-latest .
+#
+# The native binary is produced at target/<artifact>-runner, e.g.
+# target/einvoice-converter-platform-1.0.0-SNAPSHOT-runner.
+FROM registry.access.redhat.com/ubi9/ubi-micro:9.6
+WORKDIR /work
+COPY target/*-runner /work/application
+RUN chmod 555 /work/application
+EXPOSE 8080
+USER 10001
+ENTRYPOINT ["/work/application"]
