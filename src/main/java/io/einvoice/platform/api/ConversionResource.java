@@ -24,6 +24,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
@@ -52,6 +53,11 @@ public class ConversionResource {
     @Inject
     ConversionEngine engine;
 
+    /** Maximum allowed document payload size; oversized payloads are rejected with HTTP 413. */
+    @Inject
+    @ConfigProperty(name = "app.max-payload-bytes", defaultValue = "10485760")
+    long maxPayloadBytes;
+
     @GET
     @Path("/formats")
     @Produces(MediaType.APPLICATION_JSON)
@@ -78,6 +84,7 @@ public class ConversionResource {
             @Parameter(description = "Optional original file name hint")
             String fileName
     ) {
+        PayloadSizeLimit.check(payload, maxPayloadBytes);
         FormatDetectionService.DetectionOutcome outcome = detectionService.detect(payload, fileName);
         DetectionResult best = outcome.bestMatch();
         List<DetectionResponseDto.CandidateDto> candidates = outcome.candidates().stream()
@@ -110,6 +117,7 @@ public class ConversionResource {
             @QueryParam("documentType") @Parameter(description = "Optional explicit document type override") DocumentType documentType,
             @QueryParam("fileName") String fileName
     ) {
+        PayloadSizeLimit.check(payload, maxPayloadBytes);
         FormatId explicitSource = sourceFormat != null && !sourceFormat.isBlank() ? FormatId.parse(sourceFormat) : null;
         ConversionEngine.ParsedDocumentOutcome outcome = engine.parseAndValidate(payload, explicitSource, documentType, fileName);
         long errors = outcome.diagnostics().stream().filter(d -> d.severity() == DiagnosticSeverity.ERROR).count();
@@ -163,6 +171,7 @@ public class ConversionResource {
         if (targetFormat == null || targetFormat.isBlank()) {
             throw new ConversionException(400, "MISSING_TARGET_FORMAT", "Query parameter 'targetFormat' is required");
         }
+        PayloadSizeLimit.check(payload, maxPayloadBytes);
         FormatId targetId = FormatId.parse(targetFormat);
         FormatId sourceId = sourceFormat != null && !sourceFormat.isBlank() ? FormatId.parse(sourceFormat) : null;
 
@@ -198,6 +207,7 @@ public class ConversionResource {
         } else {
             throw new ConversionException(400, "EMPTY_PAYLOAD", "Provide either 'content' or 'contentBase64'");
         }
+        PayloadSizeLimit.check(raw, maxPayloadBytes);
 
         FormatId targetId = FormatId.parse(request.targetFormat());
         FormatId sourceId = request.sourceFormat() != null && !request.sourceFormat().isBlank()
@@ -232,6 +242,7 @@ public class ConversionResource {
         } catch (IOException e) {
             throw new ConversionException(500, "FILE_READ_ERROR", "Failed to read uploaded file: " + e.getMessage());
         }
+        PayloadSizeLimit.check(raw, maxPayloadBytes);
         FormatId targetId = FormatId.parse(targetFormat);
         FormatId sourceId = sourceFormat != null && !sourceFormat.isBlank() ? FormatId.parse(sourceFormat) : null;
         boolean failOnError = failOnValidationError == null || failOnValidationError;

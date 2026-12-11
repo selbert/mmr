@@ -132,11 +132,19 @@ public class ConversionEngine {
                     "Target format " + targetFormat + " does not support document type " + parsed.documentType());
         }
 
-        // Pre-conversion attribute validation gate
+        // Pre-conversion attribute validation gate. parseAndValidate() already ran
+        // the validators once, so reuse its report directly instead of re-validating:
+        // the thrown diagnostics are the combined parse + validation diagnostics.
         if (failOnValidationError && !parsed.validationReport().valid()) {
-            validationStep.validateAndEnforce(parsed.document(), parsed.diagnostics().stream()
-                    .filter(d -> !parsed.validationReport().diagnostics().contains(d))
-                    .toList());
+            ValidationReport report = parsed.validationReport();
+            String summary = report.errors().stream()
+                    .map(d -> d.fieldPath() + " [" + d.code() + "]: " + d.message())
+                    .limit(3)
+                    .reduce((a, b) -> a + "; " + b)
+                    .orElse("Document attribute validation failed");
+            throw new ConversionException(422, "VALIDATION_FAILED",
+                    "Document failed attribute validation with " + report.errorCount() + " error(s): " + summary,
+                    parsed.diagnostics());
         }
 
         List<ConversionDiagnostic> allDiagnostics = new ArrayList<>(parsed.diagnostics());

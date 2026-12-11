@@ -2,11 +2,16 @@ package io.einvoice.platform.e2e;
 
 import io.einvoice.platform.api.dto.ConversionRequestDto;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -22,7 +27,20 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * negative/error HTTP responses, format filtering, OpenAPI, Swagger UI, and Quarkus Health endpoints.
  */
 @QuarkusTest
+@TestProfile(ValidationSecurityAndOpsE2ETest.SmallPayloadLimitProfile.class)
 class ValidationSecurityAndOpsE2ETest {
+
+    /**
+     * Lowers the payload limit for this test class to 8 KiB so the oversized-payload
+     * tests do not need a 10 MiB body. All sample fixtures used by the other tests
+     * in this class are below 6 KiB, so they are unaffected.
+     */
+    public static class SmallPayloadLimitProfile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("app.max-payload-bytes", "8192");
+        }
+    }
 
     @Test
     void reportsAllSemanticAndChecksumValidationDiagnostics() throws IOException {
@@ -203,6 +221,43 @@ class ValidationSecurityAndOpsE2ETest {
                 .then()
                 .statusCode(400)
                 .body("errorCode", equalTo("EMPTY_PAYLOAD"));
+    }
+
+    @Test
+    void rejectsOversizedPayloadsWith413BeforeDetectionOrConversion() {
+        // 9001 bytes: just over this class's 8 KiB test-profile limit.
+        // The size check runs before format detection, so the content is irrelevant.
+        byte[] oversized = new byte[9001];
+        Arrays.fill(oversized, (byte) 'x');
+
+        // Raw convert endpoint
+        given()
+                .contentType("application/xml")
+                .queryParam("targetFormat", "YELLOWBILL_3")
+                .body(oversized)
+                .when().post("/api/v1/documents/convert")
+                .then()
+                .statusCode(413)
+                .body("errorCode", equalTo("PAYLOAD_TOO_LARGE"));
+
+        // Detect endpoint
+        given()
+                .contentType("application/xml")
+                .body(oversized)
+                .when().post("/api/v1/documents/detect")
+                .then()
+                .statusCode(413)
+                .body("errorCode", equalTo("PAYLOAD_TOO_LARGE"));
+
+        // Detailed JSON endpoint: the limit applies to the decoded bytes
+        given()
+                .contentType(ContentType.JSON)
+                .body(new ConversionRequestDto(null, Base64.getEncoder().encodeToString(oversized),
+                        "YELLOWBILL_3", null, null, null))
+                .when().post("/api/v1/documents/convert/detailed")
+                .then()
+                .statusCode(413)
+                .body("errorCode", equalTo("PAYLOAD_TOO_LARGE"));
     }
 
     @Test
