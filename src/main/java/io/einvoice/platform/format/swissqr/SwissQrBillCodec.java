@@ -1,5 +1,6 @@
 package io.einvoice.platform.format.swissqr;
 
+import io.einvoice.platform.engine.ConversionException;
 import io.einvoice.platform.format.CodecUtils;
 import io.einvoice.platform.model.BusinessDocument;
 import io.einvoice.platform.model.CanonicalInvoice;
@@ -189,12 +190,41 @@ public class SwissQrBillCodec implements FormatCodec {
                     "Swiss QR-bill only permits CHF or EUR; found '" + currency + "' (retained as-is, review before payment processing)."));
         }
 
+        // Fail closed on payments: a Swiss QR-bill is a payment instruction.
+        // Inventing an IBAN or a payment reference, or silently dropping the
+        // sign/type of a credit note, would send money to the wrong account
+        // or make the payment unreconcilable. Reject instead of guessing.
+        if (invoice.typeCode() == InvoiceTypeCode.CREDIT_NOTE) {
+            throw new ConversionException(422, "SWISS_QR_CREDIT_NOTE_UNSUPPORTED",
+                    "Swiss QR-bill cannot represent a credit note (type 381); "
+                            + "a QR-bill is a payment request and has no way to carry a negative amount or credit-note type.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_CREDIT_NOTE_UNSUPPORTED", "typeCode",
+                            "Credit notes cannot be converted to Swiss QR-bill.")));
+        }
+
+        BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
+        if (payable != null && payable.compareTo(BigDecimal.ZERO) < 0) {
+            throw new ConversionException(422, "SWISS_QR_NEGATIVE_AMOUNT",
+                    "Swiss QR-bill cannot represent a negative payable amount (" + payable + "); "
+                            + "use a credit note in a rich format instead.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_NEGATIVE_AMOUNT", "totals.payableAmount",
+                            "Negative payable amount cannot be converted to Swiss QR-bill.")));
+        }
+
         String iban = invoice.paymentMeans() != null && invoice.paymentMeans().bankAccount() != null
                 ? invoice.paymentMeans().bankAccount().normalizedIban() : null;
         if (iban == null || iban.isBlank()) {
-            iban = "CH9300762011623852957";
-            diagnostics.add(ConversionDiagnostic.warning("SWISS_QR_MISSING_IBAN", "paymentMeans.bankAccount.iban",
-                    "Source invoice had no IBAN; substituted placeholder Swiss IBAN for QR-bill structure."));
+            throw new ConversionException(422, "SWISS_QR_MISSING_IBAN",
+                    "Swiss QR-bill requires an IBAN; the source invoice has none. "
+                            + "Add the creditor IBAN to the source invoice instead of using a placeholder.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_MISSING_IBAN", "paymentMeans.bankAccount.iban",
+                            "Source invoice had no IBAN; refusing to emit a QR-bill with a placeholder IBAN.")));
+        }
+        if (!SwissQrReferenceUtils.isValidIban(iban)) {
+            throw new ConversionException(422, "SWISS_QR_INVALID_IBAN",
+                    "Swiss QR-bill requires a valid IBAN (ISO 13616 Mod-97); got '" + iban + "'.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_INVALID_IBAN", "paymentMeans.bankAccount.iban",
+                            "IBAN failed the Mod-97 check.")));
         }
 
         boolean qrIban = SwissQrReferenceUtils.isQrIban(iban);
@@ -207,27 +237,30 @@ public class SwissQrBillCodec implements FormatCodec {
             if (SwissQrReferenceUtils.isValidQrr(rawRef)) {
                 reference = rawRef.replaceAll("\\s+", "");
             } else {
-                reference = SwissQrReferenceUtils.generateValidQrr(
-                        rawRef != null ? rawRef : invoice.documentNumber());
-                diagnostics.add(ConversionDiagnostic.info("SWISS_QR_GENERATED_QRR", "paymentMeans.paymentReference",
-                        "QR-IBAN requires a 27-digit QRR reference; generated valid Mod-10 QRR: " + reference));
+                throw new ConversionException(422, "SWISS_QR_INVALID_QRR",
+                        "A QR-IBAN requires a valid 27-digit QRR reference (Mod-10); got '"
+                                + rawRef + "'. Fix the payment reference in the source invoice; "
+                                + "a QRR must not be invented from the document number.",
+                        List.of(ConversionDiagnostic.error("SWISS_QR_INVALID_QRR", "paymentMeans.paymentReference",
+                                "QR-IBAN requires a valid QRR reference.")));
             }
         } else {
             if (SwissQrReferenceUtils.isValidScor(rawRef)) {
                 refType = PaymentMeans.REF_TYPE_SCOR;
                 reference = rawRef.replaceAll("\\s+", "").toUpperCase();
-            } else if (rawRef != null && !rawRef.isBlank() && !rawRef.replaceAll("\\s+", "").matches("\\d{27}")) {
-                refType = PaymentMeans.REF_TYPE_SCOR;
-                reference = SwissQrReferenceUtils.generateValidScor(rawRef);
-                diagnostics.add(ConversionDiagnostic.info("SWISS_QR_NORMALIZED_SCOR", "paymentMeans.paymentReference",
-                        "Converted non-standard payment reference to valid ISO 11649 SCOR reference: " + reference));
-            } else {
+            } else if (rawRef == null || rawRef.isBlank()) {
                 refType = PaymentMeans.REF_TYPE_NON;
                 reference = "";
+            } else {
+                throw new ConversionException(422, "SWISS_QR_INVALID_REFERENCE",
+                        "Payment reference '" + rawRef + "' is not a valid ISO 11649 SCOR reference; "
+                                + "with a non-QR IBAN, provide a valid SCOR reference or leave the reference blank (NON). "
+                                + "A SCOR reference must not be invented from an arbitrary string.",
+                        List.of(ConversionDiagnostic.error("SWISS_QR_INVALID_REFERENCE", "paymentMeans.paymentReference",
+                                "Payment reference is not a valid SCOR reference.")));
             }
         }
 
-        BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
         String amountStr = payable != null && payable.compareTo(BigDecimal.ZERO) > 0
                 ? CodecUtils.formatAmount(payable) : "";
 
