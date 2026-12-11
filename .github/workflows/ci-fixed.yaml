@@ -1,0 +1,146 @@
+# CI: test on every push/PR to main, then build and publish Docker images.
+# The native image is expensive to build (GraalVM container build), so it
+# only runs on main, version tags and manual dispatch — not on every PR.
+# NOTE: mvnw is committed without the executable bit (mode 100644), so it is
+# always invoked as `bash ./mvnw` — plain `./mvnw` fails with exit code 126.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (unit + E2E + packaged IT)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build and test (includes PackagedPlatformIT)
+        run: bash ./mvnw -B verify -DskipITs=false
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports/
+            target/failsafe-reports/
+          if-no-files-found: ignore
+
+  docker-jvm:
+    name: Build and push JVM image
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Package JVM build
+        run: bash ./mvnw -B package -DskipTests
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/selbert/mmr
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-,format=short
+            type=ref,event=tag
+      - name: Build and push JVM image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: src/main/docker/Dockerfile.jvm
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  docker-native:
+    name: Build and push native image (+ smoke test)
+    needs: test
+    # Native container builds are slow: only on main, version tags, or manual dispatch.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build native binary (container build, GraalVM)
+        run: bash ./mvnw -B package -Pnative -Dquarkus.native.container-build=true -DskipTests
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute native image tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/heads/main ]]; then
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and push native image
+        run: |
+          docker build -f src/main/docker/Dockerfile.native \
+            -t "ghcr.io/selbert/mmr:native-${{ steps.tag.outputs.tag }}" .
+          docker push "ghcr.io/selbert/mmr:native-${{ steps.tag.outputs.tag }}"
+      - name: Smoke test native image
+        run: |
+          docker run -d --name mmr-native -p 8080:8080 \
+            "ghcr.io/selbert/mmr:native-${{ steps.tag.outputs.tag }}"
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/q/health | grep -q '"status":"UP"'; then
+              break
+            fi
+            sleep 2
+          done
+          curl -sf http://localhost:8080/q/health | grep -q '"status":"UP"'
+          curl -sf -X POST "http://localhost:8080/api/v1/documents/convert?targetFormat=YELLOWBILL_3" \
+            --data-binary @src/test/resources/samples/sample-ubl-21.xml \
+            -o /tmp/converted.xml
+          test -s /tmp/converted.xml
+      - name: Stop native container
+        if: always()
+        run: docker stop mmr-native || true; docker rm mmr-native || true
