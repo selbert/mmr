@@ -104,7 +104,8 @@ public class UblInvoiceCodec implements FormatCodec {
 
         CanonicalInvoice.Builder builder = CanonicalInvoice.builder();
         builder.documentNumber(XmlHelper.text(root, "ID"));
-        builder.issueDate(CodecUtils.parseFlexibleDate(XmlHelper.text(root, "IssueDate")));
+        LocalDate issueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(root, "IssueDate"));
+        builder.issueDate(issueDate);
         builder.dueDate(CodecUtils.parseFlexibleDate(XmlHelper.text(root, "DueDate")));
         builder.taxPointDate(CodecUtils.parseFlexibleDate(XmlHelper.text(root, "TaxPointDate")));
 
@@ -169,9 +170,23 @@ public class UblInvoiceCodec implements FormatCodec {
         Element ptEl = XmlHelper.firstChild(root, "PaymentTerms");
         if (ptEl != null) {
             String ptNote = XmlHelper.text(ptEl, "Note");
-            LocalDate dueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(root, "DueDate"));
-            if (ptNote != null || dueDate != null) {
-                builder.paymentTerms(new PaymentTerms(ptNote, dueDate, null, null, null));
+            // PaymentDueDate inside PaymentTerms wins; fall back to the invoice-level DueDate.
+            LocalDate dueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(ptEl, "PaymentDueDate"));
+            if (dueDate == null) {
+                dueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(root, "DueDate"));
+            }
+            BigDecimal discountPercent = CodecUtils.parseDecimal(XmlHelper.text(ptEl, "SettlementDiscountPercent"));
+            Integer discountDays = null;
+            Element settlementPeriod = XmlHelper.firstChild(ptEl, "SettlementPeriod");
+            if (settlementPeriod != null) {
+                LocalDate discountEnd = CodecUtils.parseFlexibleDate(XmlHelper.text(settlementPeriod, "EndDate"));
+                if (discountEnd != null && issueDate != null && !discountEnd.isBefore(issueDate)) {
+                    discountDays = (int) java.time.temporal.ChronoUnit.DAYS.between(issueDate, discountEnd);
+                }
+            }
+            Integer netDays = CodecUtils.netDaysBetween(issueDate, dueDate);
+            if (ptNote != null || dueDate != null || discountPercent != null || discountDays != null) {
+                builder.paymentTerms(new PaymentTerms(ptNote, dueDate, netDays, discountPercent, discountDays));
             }
         }
 
@@ -326,9 +341,35 @@ public class UblInvoiceCodec implements FormatCodec {
             }
         }
 
-        if (invoice.paymentTerms() != null && invoice.paymentTerms().description() != null) {
-            Element ptEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:PaymentTerms");
-            XmlHelper.appendNS(doc, ptEl, NS_CBC, "cbc:Note", invoice.paymentTerms().description());
+        if (invoice.paymentTerms() != null) {
+            PaymentTerms terms = invoice.paymentTerms();
+            // UBL has no explicit net-days field; the due date carries it, so when only
+            // netDays is known, derive the due date from the issue date (it round-trips
+            // back into netDays on parse).
+            LocalDate termsDueDate = terms.dueDate();
+            if (termsDueDate == null && terms.netDays() != null) {
+                termsDueDate = issueDate.plusDays(terms.netDays());
+            }
+            if (terms.description() != null || termsDueDate != null
+                    || terms.discountPercent() != null || terms.discountDays() != null) {
+                Element ptEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:PaymentTerms");
+                XmlHelper.appendNS(doc, ptEl, NS_CBC, "cbc:Note", terms.description());
+                if (termsDueDate != null) {
+                    XmlHelper.appendNS(doc, ptEl, NS_CBC, "cbc:PaymentDueDate",
+                            termsDueDate.format(CodecUtils.ISO_DATE));
+                }
+                if (terms.discountPercent() != null) {
+                    XmlHelper.appendNS(doc, ptEl, NS_CBC, "cbc:SettlementDiscountPercent",
+                            CodecUtils.formatRate(terms.discountPercent()));
+                }
+                if (terms.discountDays() != null) {
+                    Element periodEl = XmlHelper.appendEmptyNS(doc, ptEl, NS_CAC, "cac:SettlementPeriod");
+                    XmlHelper.appendNS(doc, periodEl, NS_CBC, "cbc:StartDate",
+                            issueDate.format(CodecUtils.ISO_DATE));
+                    XmlHelper.appendNS(doc, periodEl, NS_CBC, "cbc:EndDate",
+                            issueDate.plusDays(terms.discountDays()).format(CodecUtils.ISO_DATE));
+                }
+            }
         }
 
         for (AllowanceCharge ac : invoice.allowancesCharges()) {

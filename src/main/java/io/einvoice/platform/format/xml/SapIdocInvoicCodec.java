@@ -123,6 +123,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
 
         // References (E1EDK02)
         String paymentRef = null;
+        LocalDate issueDate = null;
         for (Element k02 : XmlHelper.children(idoc, "E1EDK02")) {
             String qualf = XmlHelper.text(k02, "QUALF");
             String belnr = XmlHelper.text(k02, "BELNR");
@@ -135,7 +136,8 @@ public class SapIdocInvoicCodec implements FormatCodec {
                 case "009" -> {
                     builder.documentNumber(belnr);
                     if (datum != null) {
-                        builder.issueDate(CodecUtils.parseFlexibleDate(datum));
+                        issueDate = CodecUtils.parseFlexibleDate(datum);
+                        builder.issueDate(issueDate);
                     }
                 }
                 case "012", "016" -> builder.despatchAdviceReference(belnr);
@@ -154,7 +156,10 @@ public class SapIdocInvoicCodec implements FormatCodec {
                 continue;
             }
             switch (iddat) {
-                case "012", "026" -> builder.issueDate(date);
+                case "012", "026" -> {
+                    issueDate = date;
+                    builder.issueDate(date);
+                }
                 case "028" -> {
                     dueDate = date;
                     builder.dueDate(date);
@@ -225,7 +230,18 @@ public class SapIdocInvoicCodec implements FormatCodec {
                 }
             }
             BigDecimal disc = k18 != null ? CodecUtils.parseDecimal(XmlHelper.text(k18, "PRZNT")) : null;
-            builder.paymentTerms(new PaymentTerms(termsTxt, dueDate, days, disc, null));
+            Integer discountDays = null;
+            if (k18 != null && XmlHelper.text(k18, "ZBD1T") != null) {
+                try {
+                    discountDays = Integer.parseInt(XmlHelper.text(k18, "ZBD1T"));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (days == null) {
+                // No explicit day count: derive net days from issue date to due date.
+                days = CodecUtils.netDaysBetween(issueDate, dueDate);
+            }
+            builder.paymentTerms(new PaymentTerms(termsTxt, dueDate, days, disc, discountDays));
         }
 
         // Header notes (E1EDKT1/E1EDKT2)
@@ -444,6 +460,9 @@ public class SapIdocInvoicCodec implements FormatCodec {
             }
             if (invoice.paymentTerms().discountPercent() != null) {
                 XmlHelper.append(doc, k18, "PRZNT", CodecUtils.formatRate(invoice.paymentTerms().discountPercent()));
+            }
+            if (invoice.paymentTerms().discountDays() != null) {
+                XmlHelper.append(doc, k18, "ZBD1T", String.valueOf(invoice.paymentTerms().discountDays()));
             }
             XmlHelper.append(doc, k18, "ZTERM_TXT", invoice.paymentTerms().description());
         }

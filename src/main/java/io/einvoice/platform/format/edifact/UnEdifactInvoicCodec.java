@@ -128,6 +128,7 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         String paymentRef = null;
         BankAccount bankAccount = null;
         LocalDate dueDate = null;
+        LocalDate issueDate = null;
         String paymentTermsDesc = null;
 
         // Line item accumulator
@@ -179,7 +180,10 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                         LocalDate date = CodecUtils.parseFlexibleDate(val);
                         if (date != null) {
                             switch (qual) {
-                                case "137" -> builder.issueDate(date);
+                                case "137" -> {
+                                    issueDate = date;
+                                    builder.issueDate(date);
+                                }
                                 case "13" -> {
                                     dueDate = date;
                                     builder.dueDate(date);
@@ -425,7 +429,9 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                     bankAccount, null));
         }
         if (dueDate != null || paymentTermsDesc != null) {
-            builder.paymentTerms(new PaymentTerms(paymentTermsDesc, dueDate, null, null, null));
+            // No explicit day count in EDIFACT PAT usage: derive net days from issue to due date.
+            builder.paymentTerms(new PaymentTerms(paymentTermsDesc, dueDate,
+                    CodecUtils.netDaysBetween(issueDate, dueDate), null, null));
         }
         builder.lineItems(lines);
         builder.taxSubtotals(taxSubtotals);
@@ -501,12 +507,34 @@ public class UnEdifactInvoicCodec implements FormatCodec {
 
         LocalDate dueDate = invoice.dueDate() != null ? invoice.dueDate()
                 : (invoice.paymentTerms() != null ? invoice.paymentTerms().dueDate() : null);
+        if (dueDate == null && invoice.paymentTerms() != null && invoice.paymentTerms().netDays() != null) {
+            // Only net days are known: the due date carries them, so derive it from the issue date.
+            dueDate = issueDate.plusDays(invoice.paymentTerms().netDays());
+        }
         if (dueDate != null || (invoice.paymentTerms() != null && invoice.paymentTerms().description() != null)) {
             String desc = invoice.paymentTerms() != null && invoice.paymentTerms().description() != null
                     ? "++" + escape(invoice.paymentTerms().description()) : "";
             msgSegments.add("PAT+1" + desc + "'");
             if (dueDate != null) {
                 msgSegments.add("DTM+13:" + dueDate.format(CodecUtils.BASIC_ISO_DATE) + ":102'");
+            }
+        }
+        if (invoice.paymentTerms() != null) {
+            // This codec's PAT usage carries a free-text description and a due date only;
+            // a cash discount cannot be expressed, so warn instead of dropping it silently.
+            if (invoice.paymentTerms().discountPercent() != null) {
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DISCOUNT",
+                        "paymentTerms.discountPercent",
+                        "UN/EDIFACT INVOIC PAT segment does not carry a cash-discount percentage; "
+                                + invoice.paymentTerms().discountPercent()
+                                + "% discount will be omitted."));
+            }
+            if (invoice.paymentTerms().discountDays() != null) {
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DISCOUNT",
+                        "paymentTerms.discountDays",
+                        "UN/EDIFACT INVOIC PAT segment does not carry a cash-discount period; "
+                                + invoice.paymentTerms().discountDays()
+                                + " discount day(s) will be omitted."));
             }
         }
 

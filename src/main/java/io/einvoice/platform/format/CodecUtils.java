@@ -28,20 +28,94 @@ public final class CodecUtils {
     private CodecUtils() {
     }
 
+    /**
+     * Parses a decimal number accepting both European and US notations.
+     *
+     * <ul>
+     *   <li>When both separators are present, the <em>last</em> one is the decimal separator
+     *       and the other is a grouping separator: {@code 1.234,56} and {@code 1,234.56}
+     *       both parse as 1234.56, {@code 1.234.567,89} as 1234567.89.</li>
+     *   <li>With a single separator it is the decimal separator: {@code 1234,56} and
+     *       {@code 1234.56} both parse as 1234.56.</li>
+     *   <li>With several separators of the same kind, a final group of exactly 3 digits
+     *       means grouping ({@code 1.234.567} is 1234567); otherwise the last separator
+     *       is the decimal separator ({@code 1.234.56} is 1234.56).</li>
+     *   <li>A single comma followed by exactly 3 digits is ambiguous: {@code 1,234} could be
+     *       the European decimal 1.234 or US thousands 1234. This method keeps the historical
+     *       behaviour of reading it as a decimal comma (1.234); callers with US-formatted
+     *       data should use the unambiguous both-separators form ({@code 1,234.00}).</li>
+     * </ul>
+     *
+     * Spaces, apostrophes (Swiss thousands separator) and underscores are stripped.
+     * Returns {@code null} for null/blank input and for unparseable input.
+     */
     public static BigDecimal parseDecimal(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String clean = raw.trim().replace(" ", "").replace("'", "");
-        // Support European comma decimal when no dot present
-        if (clean.indexOf(',') >= 0 && clean.indexOf('.') < 0) {
-            clean = clean.replace(',', '.');
+        String clean = raw.trim().replace(" ", "").replace("'", "").replace("_", "");
+        String normalized = normalizeDecimalSeparators(clean);
+        if (normalized == null) {
+            return null;
         }
         try {
-            return new BigDecimal(clean);
+            return new BigDecimal(normalized);
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    private static String normalizeDecimalSeparators(String clean) {
+        int lastDot = clean.lastIndexOf('.');
+        int lastComma = clean.lastIndexOf(',');
+        if (lastDot >= 0 && lastComma >= 0) {
+            // Both separators present: the last one is the decimal separator.
+            if (lastComma > lastDot) {
+                return clean.replace(".", "").replace(',', '.');
+            }
+            return clean.replace(",", "");
+        }
+        if (lastComma >= 0) {
+            if (clean.indexOf(',') == lastComma) {
+                // Single comma: decimal comma (historical behaviour; see Javadoc).
+                return clean.replace(',', '.');
+            }
+            return resolveRepeatedSeparator(clean, ',');
+        }
+        if (lastDot >= 0) {
+            if (clean.indexOf('.') == lastDot) {
+                return clean;
+            }
+            return resolveRepeatedSeparator(clean, '.');
+        }
+        return clean;
+    }
+
+    /**
+     * Resolves several occurrences of the same separator: when the fragment after the last
+     * occurrence has exactly 3 digits the separators are grouping separators and are removed;
+     * otherwise the last occurrence is the decimal separator.
+     */
+    private static String resolveRepeatedSeparator(String clean, char separator) {
+        int last = clean.lastIndexOf(separator);
+        String tail = clean.substring(last + 1);
+        if (tail.length() == 3 && tail.chars().allMatch(Character::isDigit)) {
+            return clean.replace(String.valueOf(separator), "");
+        }
+        String withoutEarlier = clean.substring(0, last).replace(String.valueOf(separator), "");
+        return withoutEarlier + "." + tail;
+    }
+
+    /**
+     * Derives net payment days from issue date and due date, for formats that store a due date
+     * but no explicit day count (UBL, UN/EDIFACT). Returns {@code null} when either date is
+     * missing or the due date precedes the issue date.
+     */
+    public static Integer netDaysBetween(LocalDate issueDate, LocalDate dueDate) {
+        if (issueDate == null || dueDate == null || dueDate.isBefore(issueDate)) {
+            return null;
+        }
+        return (int) java.time.temporal.ChronoUnit.DAYS.between(issueDate, dueDate);
     }
 
     public static String formatAmount(BigDecimal value) {
