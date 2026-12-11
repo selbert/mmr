@@ -134,8 +134,14 @@ public class InvoiceValidator implements DocumentValidator {
             }
         }
 
-        for (int i = 0; i < party.taxRegistrations().size(); i++) {
-            TaxRegistration tr = party.taxRegistrations().get(i);
+        List<TaxRegistration> taxRegistrations = party.taxRegistrations();
+        if (taxRegistrations == null) {
+            diagnostics.add(ConversionDiagnostic.error("NULL_TAX_REGISTRATIONS", prefix + ".taxRegistrations",
+                    "Tax registrations list must not be null."));
+            taxRegistrations = List.of();
+        }
+        for (int i = 0; i < taxRegistrations.size(); i++) {
+            TaxRegistration tr = taxRegistrations.get(i);
             if (tr == null || isBlank(tr.id())) {
                 continue;
             }
@@ -161,9 +167,22 @@ public class InvoiceValidator implements DocumentValidator {
         boolean isCreditNote = invoice.typeCode() == InvoiceTypeCode.CREDIT_NOTE;
         Set<String> seenIds = new HashSet<>();
 
-        for (int i = 0; i < invoice.lineItems().size(); i++) {
-            LineItem item = invoice.lineItems().get(i);
+        // The canonical model normalizes null lists to empty, but validate defensively:
+        // a null list or null element must yield an ERROR diagnostic, never an NPE.
+        List<LineItem> lineItems = invoice.lineItems();
+        if (lineItems == null) {
+            diagnostics.add(ConversionDiagnostic.error("NULL_LINE_ITEMS", "lineItems",
+                    "Line items list must not be null."));
+            return;
+        }
+        for (int i = 0; i < lineItems.size(); i++) {
+            LineItem item = lineItems.get(i);
             String path = "lineItems[" + i + "]";
+            if (item == null) {
+                diagnostics.add(ConversionDiagnostic.error("NULL_LINE_ITEM", path,
+                        "Line item must not be null."));
+                continue;
+            }
 
             if (isBlank(item.id())) {
                 diagnostics.add(ConversionDiagnostic.warning("MISSING_LINE_ID", path + ".id",
@@ -181,6 +200,9 @@ public class InvoiceValidator implements DocumentValidator {
             if (item.quantity() == null) {
                 diagnostics.add(ConversionDiagnostic.error("MISSING_LINE_QUANTITY", path + ".quantity",
                         "Line item quantity (BT-129) is required."));
+            } else if (item.quantity().compareTo(BigDecimal.ZERO) < 0) {
+                diagnostics.add(ConversionDiagnostic.error("NEGATIVE_LINE_QUANTITY", path + ".quantity",
+                        "Line item quantity (BT-129) cannot be negative: " + item.quantity()));
             } else if (!isCreditNote && item.quantity().compareTo(BigDecimal.ZERO) == 0) {
                 diagnostics.add(ConversionDiagnostic.warning("ZERO_LINE_QUANTITY", path + ".quantity",
                         "Line item quantity is zero."));
@@ -205,8 +227,10 @@ public class InvoiceValidator implements DocumentValidator {
                 BigDecimal expected = item.quantity()
                         .multiply(item.unitPrice())
                         .divide(baseQty, 2, RoundingMode.HALF_UP);
-                for (AllowanceCharge ac : item.allowancesCharges()) {
-                    if (ac.amount() != null) {
+                List<AllowanceCharge> lineAcs = item.allowancesCharges() == null
+                        ? List.of() : item.allowancesCharges();
+                for (AllowanceCharge ac : lineAcs) {
+                    if (ac != null && ac.amount() != null) {
                         expected = ac.chargeIndicator() ? expected.add(ac.amount()) : expected.subtract(ac.amount());
                     }
                 }
@@ -231,9 +255,19 @@ public class InvoiceValidator implements DocumentValidator {
     }
 
     private void validateAllowancesCharges(List<AllowanceCharge> list, String prefix, List<ConversionDiagnostic> diagnostics) {
+        if (list == null) {
+            diagnostics.add(ConversionDiagnostic.error("NULL_ALLOWANCES_CHARGES", prefix,
+                    "Allowances/charges list must not be null."));
+            return;
+        }
         for (int i = 0; i < list.size(); i++) {
             AllowanceCharge ac = list.get(i);
             String path = prefix + "[" + i + "]";
+            if (ac == null) {
+                diagnostics.add(ConversionDiagnostic.error("NULL_ALLOWANCE_CHARGE", path,
+                        "Allowance/charge must not be null."));
+                continue;
+            }
             if (ac.amount() == null || ac.amount().compareTo(BigDecimal.ZERO) < 0) {
                 diagnostics.add(ConversionDiagnostic.error("INVALID_ALLOWANCE_CHARGE_AMOUNT", path + ".amount",
                         "Allowance/charge amount must be non-negative, got: " + ac.amount()));
@@ -252,9 +286,19 @@ public class InvoiceValidator implements DocumentValidator {
     }
 
     private void validateTaxSubtotals(List<TaxSubtotal> subtotals, List<ConversionDiagnostic> diagnostics) {
+        if (subtotals == null) {
+            diagnostics.add(ConversionDiagnostic.error("NULL_TAX_SUBTOTALS", "taxSubtotals",
+                    "Tax subtotals list must not be null."));
+            return;
+        }
         for (int i = 0; i < subtotals.size(); i++) {
             TaxSubtotal ts = subtotals.get(i);
             String path = "taxSubtotals[" + i + "]";
+            if (ts == null) {
+                diagnostics.add(ConversionDiagnostic.error("NULL_TAX_SUBTOTAL", path,
+                        "Tax subtotal must not be null."));
+                continue;
+            }
 
             if (ts.ratePercent() != null) {
                 if (ts.ratePercent().compareTo(BigDecimal.ZERO) < 0 || ts.ratePercent().compareTo(HUNDRED) > 0) {
@@ -292,8 +336,10 @@ public class InvoiceValidator implements DocumentValidator {
                     "Payable amount (" + totals.payableAmount() + ") is negative on a non-credit-note invoice."));
         }
 
-        if (!invoice.lineItems().isEmpty() && totals.lineExtensionAmount() != null) {
-            BigDecimal sumLines = invoice.lineItems().stream()
+        List<LineItem> lineItems = invoice.lineItems() == null ? List.of() : invoice.lineItems();
+        if (!lineItems.isEmpty() && totals.lineExtensionAmount() != null) {
+            BigDecimal sumLines = lineItems.stream()
+                    .filter(item -> item != null)
                     .map(LineItem::lineExtensionAmount)
                     .filter(v -> v != null)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -325,8 +371,10 @@ public class InvoiceValidator implements DocumentValidator {
             }
         }
 
-        if (!invoice.taxSubtotals().isEmpty() && totals.taxTotalAmount() != null) {
-            BigDecimal sumTax = invoice.taxSubtotals().stream()
+        List<TaxSubtotal> taxSubtotals = invoice.taxSubtotals() == null ? List.of() : invoice.taxSubtotals();
+        if (!taxSubtotals.isEmpty() && totals.taxTotalAmount() != null) {
+            BigDecimal sumTax = taxSubtotals.stream()
+                    .filter(ts -> ts != null)
                     .map(TaxSubtotal::taxAmount)
                     .filter(v -> v != null)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);

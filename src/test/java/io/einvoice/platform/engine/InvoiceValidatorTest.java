@@ -132,6 +132,69 @@ class InvoiceValidatorTest {
     }
 
     @Test
+    void rejectsNegativeLineQuantityDirectly() {
+        CanonicalInvoice bad = CanonicalInvoice.builder()
+                .documentNumber("INV-NEG-QTY")
+                .issueDate(LocalDate.of(2026, 11, 20))
+                .currencyCode("CHF")
+                .seller(new Party("Seller AG", null, null, null, List.of(), null, null))
+                .buyer(new Party("Buyer AG", null, null, null, List.of(), null, null))
+                .addLineItem(new LineItem("1", "Consulting", null, new BigDecimal("-2"), "HUR",
+                        new BigDecimal("100.00"), BigDecimal.ONE, new BigDecimal("-200.00"),
+                        null, null, null, TaxCategory.STANDARD, new BigDecimal("8.10"), List.of(), null))
+                .totals(new MonetaryTotals(new BigDecimal("-200.00"), null, null, new BigDecimal("-200.00"),
+                        new BigDecimal("-16.20"), new BigDecimal("-216.20"), null, null, new BigDecimal("-216.20")))
+                .build();
+
+        List<ConversionDiagnostic> diags = validator.validate(bad);
+        assertTrue(codesOf(diags).contains("NEGATIVE_LINE_QUANTITY"));
+        assertTrue(diags.stream()
+                .anyMatch(d -> "NEGATIVE_LINE_QUANTITY".equals(d.code())
+                        && d.severity() == DiagnosticSeverity.ERROR
+                        && "lineItems[0].quantity".equals(d.fieldPath())));
+    }
+
+    @Test
+    void nullListsAreNormalizedAndDoNotThrowInsideValidation() {
+        // The canonical model normalizes null lists to empty; validation must never
+        // throw on them. A null list passed to the builder is therefore safe to validate.
+        CanonicalInvoice invoice = CanonicalInvoice.builder()
+                .documentNumber("INV-NULL-LISTS")
+                .issueDate(LocalDate.of(2026, 11, 20))
+                .currencyCode("CHF")
+                .seller(new Party("Seller AG", null, null, null, List.of(), null, null))
+                .buyer(new Party("Buyer AG", null, null, null, List.of(), null, null))
+                .lineItems(null)
+                .allowancesCharges(null)
+                .taxSubtotals(null)
+                .totals(new MonetaryTotals(BigDecimal.TEN, null, null, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN, null, null, BigDecimal.TEN))
+                .build();
+
+        List<ConversionDiagnostic> diags = validator.validate(invoice);
+        Set<String> codes = codesOf(diags);
+        assertTrue(codes.stream().noneMatch(c -> c.startsWith("NULL_")),
+                "Normalized empty lists must not produce NULL diagnostics, got: " + diags);
+    }
+
+    @Test
+    void nullElementInLineItemsFailsFastAtConstruction() {
+        // List.copyOf in the CanonicalInvoice compact constructor rejects null elements,
+        // so a null line item can never reach the validator: it fails fast at build time.
+        // The validator's NULL_LINE_ITEM guard is defense-in-depth for future model changes.
+        LineItem valid = new LineItem("1", "Consulting", null, BigDecimal.ONE, "HUR",
+                new BigDecimal("100.00"), BigDecimal.ONE, new BigDecimal("100.00"),
+                null, null, null, TaxCategory.STANDARD, new BigDecimal("8.10"), List.of(), null);
+        // List.of rejects nulls itself, so build the list mutably to reach the builder.
+        java.util.List<LineItem> items = new java.util.ArrayList<>();
+        items.add(valid);
+        items.add(null);
+        CanonicalInvoice.Builder builder = CanonicalInvoice.builder()
+                .documentNumber("INV-NULL-ELEMENT")
+                .lineItems(items);
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class, builder::build);
+    }
+
+    @Test
     void detectsPaymentMeansAndPaymentTermsViolations() {
         CanonicalInvoice bad = CanonicalInvoice.builder()
                 .documentNumber("INV-BAD-PAY")
