@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Envelope type="ybInvoice" version="3.0">
+  <Header>
+    <From>Geneva Energy SA</From>
+    <To>Lausanne Biotech SA</To>
+    <UseCase>CreateybInvoice</UseCase>
+    <Version>3.0.1</Version>
+    <SoftwareName>ERP-CH</SoftwareName>
+  </Header>
+  <Body>
+    <Invoice>
+      <Header>
+        <DocumentType>380</DocumentType>
+        <DocumentID>YB3-2026-4004</DocumentID>
+        <DocumentDate>2026-11-20</DocumentDate>
+        <Currency>CHF</Currency>
+        <BuyerReference>DEPT-RND</BuyerReference>
+        <OrderReference>PO-VD-1188</OrderReference>
+        <BillingPeriod>
+          <StartDate>2026-10-01</StartDate>
+          <EndDate>2026-10-31</EndDate>
+        </BillingPeriod>
+        <SenderParty>
+          <EndpointID Scheme="0088">7601000001234</EndpointID>
+          <SenderAssignedAccountID>GE-SUP-1</SenderAssignedAccountID>
+          <Name>Geneva Energy SA</Name>
+          <TaxID>CHE-444.555.666 MWST</TaxID>
+          <Street>Rue du Rhone 12</Street>
+          <ZIP>1204</ZIP>
+          <City>Geneve</City>
+          <Country>CH</Country>
+        </SenderParty>
+        <RecipientParty>
+          <EndpointID Scheme="0088">7601000005678</EndpointID>
+          <SenderAssignedAccountID>VD-CUST-2</SenderAssignedAccountID>
+          <Name>Lausanne Biotech SA</Name>
+          <Street>Avenue de la Gare 22</Street>
+          <ZIP>1003</ZIP>
+          <City>Lausanne</City>
+          <Country>CH</Country>
+        </RecipientParty>
+        <PaymentTerms>
+          <Description>Net 30 days</Description>
+          <SinglePayment>
+            <DueDate>2026-12-20</DueDate>
+            <IBAN>CH4431999123000889012</IBAN>
+            <ReferenceType>QRR</ReferenceType>
+            <ReferenceNumber>210000000003139471430009017</ReferenceNumber>
+            <PayableAmountCanBeModified>false</PayableAmountCanBeModified>
+          </SinglePayment>
+        </PaymentTerms>
+      </Header>
+      <LineItem>
+        <LineItemID>1</LineItemID>
+        <ProductIDs>
+          <ProductID Type="SELLER">ELEC-GREEN-KWH</ProductID>
+        </ProductIDs>
+        <ProductName>Renewable Electricity Supply</ProductName>
+        <Quantity>5000</Quantity>
+        <Unit>KWH</Unit>
+        <UnitPrice>0.20</UnitPrice>
+        <LineAmount>1000.00</LineAmount>
+        <Tax>
+          <Category>S</Category>
+          <Rate>8.10</Rate>
+        </Tax>
+      </LineItem>
+      <Summary>
+        <LineTotalAmount>1000.00</LineTotalAmount>
+        <TaxBasisTotalAmount>1000.00</TaxBasisTotalAmount>
+        <TaxTotalAmount>81.00</TaxTotalAmount>
+        <TaxBreakdown>
+          <Tax>
+            <Category>S</Category>
+            <Rate>8.10</Rate>
+            <BasisAmount>1000.00</BasisAmount>
+            <TaxAmount>81.00</TaxAmount>
+          </Tax>
+        </TaxBreakdown>
+        <GrandTotalAmount>1081.00</GrandTotalAmount>
+        <PayableAmount>1081.00</PayableAmount>
+      </Summary>
+    </Invoice>
+  </Body>
+</Envelope>

@@ -1,0 +1,67 @@
+# E-Invoice & Business Document Converter Platform
+
+A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming electronic invoices and converts them to an equivalent document in any supported target format via an EN 16931-inspired canonical hub-and-spoke model — with transparent loss-of-fidelity diagnostics and first-class extensibility for **Orders** and future business documents.
+
+## Supported Formats
+
+| Format ID | Aliases | Standard / Structure | Media Type |
+| --- | --- | --- | --- |
+| `YELLOWBILL_2` | `yb2`, `yellowbill2` | PostFinance Yellowbill 2.0 (`ybInvoice 2.0.5`: `/Envelope/Body/Bill`) | `application/xml` |
+| `YELLOWBILL_3` | `yb3`, `yellowbill3` | PostFinance Yellowbill 3.0 (`ybInvoice 3.0.1`: `/Envelope/Body/Invoice`) | `application/xml` |
+| `UBL_21` | `ubl`, `ubi`, `peppol` | OASIS UBL 2.1 Invoice & CreditNote (Peppol BIS Billing 3.0 / EN 16931) | `application/xml` |
+| `ZUGFERD_CII` | `zugferd`, `facturx`, `cii` | UN/CEFACT Cross-Industry Invoice D16B (ZUGFeRD 2.x / Factur-X / XRechnung) | `application/xml` |
+| `SAP_IDOC_INVOIC` | `idoc`, `invoic02` | SAP IDoc `INVOIC02` / `INVOIC01` XML (`EDI_DC40`, `E1EDK*`, `E1EDP*`, `E1EDS01`) | `application/xml` |
+| `UNEDIFACT_INVOIC` | `unedi`, `edifact` | UN/EDIFACT `INVOIC` (`D:96A:UN` / `D:01B:UN`) | `application/edifact` |
+| `SWISS_QR_BILL` | `qrbill`, `spc` | SIX Swiss QR-bill `SPC 0200` (QR-IBAN/QRR Mod-10, SCOR ISO 11649, Swico S1) | `text/plain` |
+
+## Architecture
+
+- **Canonical Model (`io.einvoice.platform.model`)**: Sealed `BusinessDocument` hierarchy permitting `CanonicalInvoice` and `CanonicalOrder`, sharing common `Party`, `PostalAddress`, `TaxSubtotal`, `AllowanceCharge`, `MonetaryTotals`, `PaymentMeans`, and `PaymentTerms` records.
+- **CDI Plugin SPI (`io.einvoice.platform.spi`)**: Every format implements `FormatCodec` as an `@ApplicationScoped` CDI bean and is auto-discovered by `FormatRegistry`.
+- **Conversion Pipeline (`io.einvoice.platform.engine`)**:
+  1. `FormatDetectionService` — confidence-scored content inspection across all registered codecs
+  2. `FormatCodec.parse(...)` — transforms raw wire format into the canonical model
+  3. `DocumentValidator` (`InvoiceValidator`, `OrderValidator`) — EN 16931 math, IBAN Mod-97, QRR Mod-10 recursive, and ISO 11649 SCOR checks
+  4. `CapabilityLossAnalyzer` — compares populated source fields against target format capabilities and emits structured `WARNING`/`INFO` diagnostics
+  5. `FormatCodec.serialize(...)` — produces the target format (synthesizing summary line items or valid QRR/SCOR references when needed)
+
+### Extending to Orders (or New Formats)
+
+1. `CanonicalOrder`, `OrderLineItem`, `DocumentType.ORDER`, and `OrderValidator` are already part of the core engine.
+2. To add an Order format (e.g. UBL 2.1 Order, SAP IDoc `ORDERS05`, UN/EDIFACT `ORDERS`, openTRANS), create a new `@ApplicationScoped` class implementing `FormatCodec` with `DocumentType.ORDER` in its `FormatDescriptor` (or add `DocumentType.ORDER` handling to an existing codec).
+3. No changes to `FormatRegistry`, `FormatDetectionService`, `ConversionEngine`, or `ConversionResource` are required.
+
+## Running Locally
+
+```bash
+# Run full test suite (includes 7x7 conversion matrix & REST integration tests)
+./mvnw test
+
+# Start Quarkus 4 dev mode (hot reload + Swagger UI)
+./mvnw quarkus:dev
+```
+
+Once running:
+- **Swagger UI**: http://localhost:8080/q/swagger-ui
+- **OpenAPI Spec**: http://localhost:8080/q/openapi
+- **Health**: http://localhost:8080/q/health
+
+## REST API Quick Examples
+
+```bash
+# List all registered formats and capability flags
+curl http://localhost:8080/api/v1/documents/formats
+
+# Auto-detect format of any file
+curl -X POST http://localhost:8080/api/v1/documents/detect \
+  --data-binary @src/test/resources/samples/sample-yellowbill-3.xml
+
+# Convert directly (auto-detects Yellowbill 3 -> outputs UBL 2.1)
+curl -i -X POST "http://localhost:8080/api/v1/documents/convert?targetFormat=UBL_21" \
+  --data-binary @src/test/resources/samples/sample-yellowbill-3.xml
+
+# Upload via multipart form and get converted payload + full loss diagnostics + canonical preview
+curl -X POST http://localhost:8080/api/v1/documents/convert/upload \
+  -F "file=@src/test/resources/samples/sample-ubl-21.xml" \
+  -F "targetFormat=SWISS_QR_BILL"
+```

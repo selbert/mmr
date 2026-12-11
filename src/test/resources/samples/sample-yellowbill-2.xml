@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Envelope type="ybInvoice">
+  <Header>
+    <From>Bern Logistics AG</From>
+    <To>Zurich Pharma AG</To>
+    <UseCase>CreateybInvoice</UseCase>
+    <Version>2.0.5</Version>
+  </Header>
+  <Body>
+    <Bill>
+      <Header>
+        <DocumentType>INVOICE</DocumentType>
+        <DocumentID>YB2-2026-3003</DocumentID>
+        <DocumentDate>2026-11-10</DocumentDate>
+        <Currency>CHF</Currency>
+        <SenderParty>
+          <PartyID>4110000001234</PartyID>
+          <Name>Bern Logistics AG</Name>
+          <TaxID>CHE-111.222.333 MWST</TaxID>
+          <Street>Bundesplatz 5</Street>
+          <ZIP>3003</ZIP>
+          <City>Bern</City>
+          <Country>CH</Country>
+        </SenderParty>
+        <RecipientParty>
+          <PartyID>4110000009999</PartyID>
+          <Name>Zurich Pharma AG</Name>
+          <Street>Technoparkstrasse 1</Street>
+          <ZIP>8005</ZIP>
+          <City>Zurich</City>
+          <Country>CH</Country>
+        </RecipientParty>
+        <AccountAssignment>
+          <OrderReference>
+            <ReferenceValue>PO-ZH-9920</ReferenceValue>
+          </OrderReference>
+          <BuyerReference>WF-404</BuyerReference>
+        </AccountAssignment>
+        <PaymentInformation>
+          <PaymentDueDate>2026-12-10</PaymentDueDate>
+          <IBAN>CH4431999123000889012</IBAN>
+          <ReferenceType>QRR</ReferenceType>
+          <ReferenceNo>210000000003139471430009017</ReferenceNo>
+          <PaymentTerms>30 days net</PaymentTerms>
+        </PaymentInformation>
+      </Header>
+      <LineItems>
+        <LineItem>
+          <LineItemID>1</LineItemID>
+          <ProductName>Cold-Chain Express Freight</ProductName>
+          <Quantity>2</Quantity>
+          <Unit>C62</Unit>
+          <UnitPrice>400.00</UnitPrice>
+          <LineAmount>800.00</LineAmount>
+          <Tax>
+            <Rate>8.10</Rate>
+          </Tax>
+        </LineItem>
+      </LineItems>
+      <Summary>
+        <SubTotal>800.00</SubTotal>
+        <Tax>
+          <TotalTax>64.80</TotalTax>
+          <TaxDetail>
+            <Rate>8.10</Rate>
+            <BaseAmount>800.00</BaseAmount>
+            <TaxAmount>64.80</TaxAmount>
+          </TaxDetail>
+        </Tax>
+        <TotalAmount>864.80</TotalAmount>
+      </Summary>
+    </Bill>
+  </Body>
+</Envelope>

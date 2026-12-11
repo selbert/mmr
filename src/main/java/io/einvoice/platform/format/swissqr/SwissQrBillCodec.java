@@ -1,0 +1,395 @@
+package io.einvoice.platform.format.swissqr;
+
+import io.einvoice.platform.format.CodecUtils;
+import io.einvoice.platform.model.BusinessDocument;
+import io.einvoice.platform.model.CanonicalInvoice;
+import io.einvoice.platform.model.DocumentType;
+import io.einvoice.platform.model.InvoiceTypeCode;
+import io.einvoice.platform.model.common.BankAccount;
+import io.einvoice.platform.model.common.MonetaryTotals;
+import io.einvoice.platform.model.common.Party;
+import io.einvoice.platform.model.common.PaymentMeans;
+import io.einvoice.platform.model.common.PaymentTerms;
+import io.einvoice.platform.model.common.PostalAddress;
+import io.einvoice.platform.model.common.TaxCategory;
+import io.einvoice.platform.model.common.TaxRegistration;
+import io.einvoice.platform.model.common.TaxSubtotal;
+import io.einvoice.platform.spi.ConversionDiagnostic;
+import io.einvoice.platform.spi.DetectionResult;
+import io.einvoice.platform.spi.FormatCapability;
+import io.einvoice.platform.spi.FormatCodec;
+import io.einvoice.platform.spi.FormatDescriptor;
+import io.einvoice.platform.spi.FormatId;
+import io.einvoice.platform.spi.ParseResult;
+import io.einvoice.platform.spi.SerializeResult;
+import jakarta.enterprise.context.ApplicationScoped;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * SIX Swiss QR-bill (SPC 0200) payload codec with Swico S1 structured billing information support.
+ * Preserves invoice metadata (invoice number, date, customer ref, VAT ID, VAT rate, payment terms)
+ * inside line 31 (//S1/...) when converting between rich e-invoice formats and Swiss QR-bill.
+ */
+@ApplicationScoped
+public class SwissQrBillCodec implements FormatCodec {
+
+    private static final DateTimeFormatter SWICO_DATE = DateTimeFormatter.ofPattern("yyMMdd");
+
+    private static final FormatDescriptor DESCRIPTOR = new FormatDescriptor(
+            FormatId.SWISS_QR_BILL,
+            "Swiss QR-bill (SIX SPC 0200)",
+            "0200 / v2.3",
+            "Swiss Payment Standards QR-bill payload (SPC 0200) with structured/combined addresses, QRR/SCOR/NON references, and Swico S1 billing tags.",
+            "text/plain; charset=UTF-8",
+            List.of("text/plain", "application/octet-stream"),
+            "txt",
+            Set.of(DocumentType.INVOICE),
+            EnumSet.of(
+                    FormatCapability.BANK_ACCOUNT,
+                    FormatCapability.QR_REFERENCE,
+                    FormatCapability.BUYER_REFERENCE,
+                    FormatCapability.PAYMENT_TERMS,
+                    FormatCapability.NOTES
+            )
+    );
+
+    @Override
+    public FormatDescriptor descriptor() {
+        return DESCRIPTOR;
+    }
+
+    @Override
+    public DetectionResult detect(byte[] rawContent, String fileNameHint) {
+        if (rawContent == null || rawContent.length < 15) {
+            return DetectionResult.noMatch(FormatId.SWISS_QR_BILL);
+        }
+        String text = new String(rawContent, StandardCharsets.UTF_8);
+        String[] lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
+        if (lines.length >= 30
+                && "SPC".equals(lines[0].trim())
+                && "0200".equals(lines[1].trim())
+                && "1".equals(lines[2].trim())) {
+            boolean hasEpd = "EPD".equals(lines[30].trim());
+            double conf = hasEpd ? 0.99 : 0.92;
+            return new DetectionResult(FormatId.SWISS_QR_BILL, DocumentType.INVOICE, conf, lines[1].trim(),
+                    "Matched Swiss QR-bill SPC 0200 header" + (hasEpd ? " and EPD trailer" : ""));
+        }
+        return DetectionResult.noMatch(FormatId.SWISS_QR_BILL);
+    }
+
+    @Override
+    public ParseResult<CanonicalInvoice> parse(byte[] rawContent, DocumentType documentType) {
+        String text = new String(rawContent, StandardCharsets.UTF_8);
+        String[] lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
+        if (lines.length < 31 || !"SPC".equals(lines[0].trim())) {
+            throw new IllegalArgumentException("Invalid Swiss QR-bill payload: expected at least 31 lines starting with SPC");
+        }
+
+        List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CanonicalInvoice.Builder builder = CanonicalInvoice.builder();
+        builder.typeCode(InvoiceTypeCode.COMMERCIAL_INVOICE);
+
+        String iban = line(lines, 3);
+        Party creditor = parseQrParty(lines, 4);
+        BigDecimal amount = CodecUtils.parseDecimal(line(lines, 18));
+        String currency = CodecUtils.nonBlankOrDefault(line(lines, 19), "CHF");
+        Party debtor = parseQrParty(lines, 20);
+        String refType = CodecUtils.nonBlankOrDefault(line(lines, 27), PaymentMeans.REF_TYPE_NON);
+        String reference = line(lines, 28);
+        String unstructuredMsg = line(lines, 29);
+        String billingInfo = lines.length > 31 ? line(lines, 31) : null;
+
+        builder.currencyCode(currency);
+        builder.buyer(debtor);
+        builder.paymentMeans(new PaymentMeans(
+                PaymentMeans.CODE_CREDIT_TRANSFER,
+                reference,
+                refType,
+                iban != null ? new BankAccount(iban, null, creditor != null ? creditor.name() : null, null) : null,
+                unstructuredMsg
+        ));
+
+        if (unstructuredMsg != null) {
+            builder.addNote(unstructuredMsg);
+        }
+
+        // Parse optional Swico S1 billing metadata to enrich the canonical invoice!
+        Map<String, String> swico = SwissQrReferenceUtils.parseSwicoS1(billingInfo);
+        String docNum = swico.get("10");
+        if (docNum == null && reference != null) {
+            docNum = reference;
+        }
+        builder.documentNumber(docNum);
+
+        LocalDate issueDate = CodecUtils.parseFlexibleDate(swico.get("11"));
+        builder.issueDate(issueDate);
+        builder.buyerReference(swico.get("20"));
+
+        String vatNo = swico.get("30");
+        if (vatNo != null && creditor != null) {
+            String formattedVat = vatNo.matches("\\d{9}")
+                    ? "CHE-" + vatNo.substring(0, 3) + "." + vatNo.substring(3, 6) + "." + vatNo.substring(6, 9) + " MWST"
+                    : vatNo;
+            List<TaxRegistration> taxes = new ArrayList<>(creditor.taxRegistrations());
+            taxes.add(TaxRegistration.vat(formattedVat));
+            creditor = new Party(creditor.name(), creditor.tradingName(), creditor.partyId(),
+                    creditor.electronicAddress(), taxes, creditor.address(), creditor.contact());
+        }
+        builder.seller(creditor);
+
+        BigDecimal taxRate = CodecUtils.parseDecimal(swico.get("32"));
+        if (amount != null && taxRate != null && taxRate.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal divisor = BigDecimal.ONE.add(taxRate.divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP));
+            BigDecimal net = amount.divide(divisor, 2, RoundingMode.HALF_UP);
+            BigDecimal tax = amount.subtract(net);
+            builder.addTaxSubtotal(new TaxSubtotal(net, tax, TaxCategory.STANDARD, taxRate, null));
+            builder.totals(new MonetaryTotals(net, null, null, net, tax, amount, null, null, amount));
+        } else if (amount != null) {
+            builder.totals(new MonetaryTotals(amount, null, null, amount, BigDecimal.ZERO, amount, null, null, amount));
+        }
+
+        String termsCode = swico.get("40");
+        if (termsCode != null) {
+            // Format e.g. "0:30" (0% discount, 30 days net) or "2:10;0:30"
+            Integer netDays = parseSwicoNetDays(termsCode);
+            LocalDate due = (issueDate != null && netDays != null) ? issueDate.plusDays(netDays) : null;
+            builder.dueDate(due);
+            builder.paymentTerms(new PaymentTerms("Swico S1 terms: " + termsCode, due, netDays, null, null));
+        }
+
+        if (swico.isEmpty()) {
+            diagnostics.add(ConversionDiagnostic.info("SWISS_QR_NO_SWICO_S1", "billingInfo",
+                    "Swiss QR-bill contains no Swico S1 structured billing info; invoice number/date/VAT breakdown were inferred or left minimal."));
+        }
+
+        return new ParseResult<>(builder.build(), line(lines, 1), diagnostics);
+    }
+
+    @Override
+    public SerializeResult serialize(BusinessDocument document) {
+        if (!(document instanceof CanonicalInvoice invoice)) {
+            throw new IllegalArgumentException("Swiss QR-bill codec supports INVOICE documents only");
+        }
+        List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+
+        String currency = CodecUtils.nonBlankOrDefault(invoice.currencyCode(), "CHF").toUpperCase();
+        if (!"CHF".equals(currency) && !"EUR".equals(currency)) {
+            diagnostics.add(ConversionDiagnostic.warning("SWISS_QR_UNSUPPORTED_CURRENCY", "currencyCode",
+                    "Swiss QR-bill only permits CHF or EUR; found '" + currency + "' (retained as-is, review before payment processing)."));
+        }
+
+        String iban = invoice.paymentMeans() != null && invoice.paymentMeans().bankAccount() != null
+                ? invoice.paymentMeans().bankAccount().normalizedIban() : null;
+        if (iban == null || iban.isBlank()) {
+            iban = "CH9300762011623852957";
+            diagnostics.add(ConversionDiagnostic.warning("SWISS_QR_MISSING_IBAN", "paymentMeans.bankAccount.iban",
+                    "Source invoice had no IBAN; substituted placeholder Swiss IBAN for QR-bill structure."));
+        }
+
+        boolean qrIban = SwissQrReferenceUtils.isQrIban(iban);
+        String rawRef = invoice.paymentMeans() != null ? invoice.paymentMeans().paymentReference() : null;
+        String refType;
+        String reference;
+
+        if (qrIban) {
+            refType = PaymentMeans.REF_TYPE_QRR;
+            if (SwissQrReferenceUtils.isValidQrr(rawRef)) {
+                reference = rawRef.replaceAll("\\s+", "");
+            } else {
+                reference = SwissQrReferenceUtils.generateValidQrr(
+                        rawRef != null ? rawRef : invoice.documentNumber());
+                diagnostics.add(ConversionDiagnostic.info("SWISS_QR_GENERATED_QRR", "paymentMeans.paymentReference",
+                        "QR-IBAN requires a 27-digit QRR reference; generated valid Mod-10 QRR: " + reference));
+            }
+        } else {
+            if (SwissQrReferenceUtils.isValidScor(rawRef)) {
+                refType = PaymentMeans.REF_TYPE_SCOR;
+                reference = rawRef.replaceAll("\\s+", "").toUpperCase();
+            } else if (rawRef != null && !rawRef.isBlank() && !rawRef.replaceAll("\\s+", "").matches("\\d{27}")) {
+                refType = PaymentMeans.REF_TYPE_SCOR;
+                reference = SwissQrReferenceUtils.generateValidScor(rawRef);
+                diagnostics.add(ConversionDiagnostic.info("SWISS_QR_NORMALIZED_SCOR", "paymentMeans.paymentReference",
+                        "Converted non-standard payment reference to valid ISO 11649 SCOR reference: " + reference));
+            } else {
+                refType = PaymentMeans.REF_TYPE_NON;
+                reference = "";
+            }
+        }
+
+        BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
+        String amountStr = payable != null && payable.compareTo(BigDecimal.ZERO) > 0
+                ? CodecUtils.formatAmount(payable) : "";
+
+        // Build Swico S1 structured billing metadata to maximize fidelity!
+        Map<String, String> swico = new LinkedHashMap<>();
+        if (invoice.documentNumber() != null) {
+            swico.put("10", invoice.documentNumber());
+        }
+        if (invoice.issueDate() != null) {
+            swico.put("11", invoice.issueDate().format(SWICO_DATE));
+        }
+        if (invoice.buyerReference() != null) {
+            swico.put("20", invoice.buyerReference());
+        }
+        if (invoice.seller() != null) {
+            invoice.seller().vatId().ifPresent(vat -> {
+                String digits = vat.replaceAll("\\D", "");
+                swico.put("30", digits.length() == 9 ? digits : vat);
+            });
+        }
+        List<TaxSubtotal> subs = CodecUtils.effectiveTaxSubtotals(invoice);
+        if (subs.size() == 1 && subs.getFirst().ratePercent() != null) {
+            swico.put("32", subs.getFirst().ratePercent().stripTrailingZeros().toPlainString());
+        }
+        if (invoice.issueDate() != null && invoice.dueDate() != null) {
+            long days = java.time.temporal.ChronoUnit.DAYS.between(invoice.issueDate(), invoice.dueDate());
+            if (days >= 0 && days <= 999) {
+                swico.put("40", "0:" + days);
+            }
+        }
+        String billingInfo = SwissQrReferenceUtils.buildSwicoS1(swico);
+
+        String unstructuredMsg = "";
+        if (invoice.paymentMeans() != null && invoice.paymentMeans().remittanceInformation() != null) {
+            unstructuredMsg = truncate(invoice.paymentMeans().remittanceInformation(), 140);
+        } else if (!invoice.notes().isEmpty()) {
+            unstructuredMsg = truncate(invoice.notes().getFirst(), 140);
+        } else if (invoice.documentNumber() != null) {
+            unstructuredMsg = truncate("Invoice " + invoice.documentNumber(), 140);
+        }
+
+        List<String> out = new ArrayList<>(32);
+        out.add("SPC");
+        out.add("0200");
+        out.add("1");
+        out.add(iban);
+        appendQrParty(out, invoice.seller(), true);
+        // Ultimate creditor (7 empty lines per spec)
+        for (int i = 0; i < 7; i++) {
+            out.add("");
+        }
+        out.add(amountStr);
+        out.add(currency);
+        appendQrParty(out, invoice.buyer(), false);
+        out.add(refType);
+        out.add(reference);
+        out.add(unstructuredMsg);
+        out.add("EPD");
+        if (!billingInfo.isEmpty()) {
+            out.add(billingInfo);
+        }
+
+        String payload = String.join("\r\n", out) + "\r\n";
+        return new SerializeResult(payload.getBytes(StandardCharsets.UTF_8), "text/plain; charset=UTF-8", "txt", diagnostics);
+    }
+
+    private Party parseQrParty(String[] lines, int offset) {
+        String addrType = line(lines, offset);
+        String name = line(lines, offset + 1);
+        if (addrType == null && name == null) {
+            return null;
+        }
+        String line1 = line(lines, offset + 2);
+        String line2 = line(lines, offset + 3);
+        String zip = line(lines, offset + 4);
+        String city = line(lines, offset + 5);
+        String country = line(lines, offset + 6);
+
+        PostalAddress addr;
+        if ("K".equalsIgnoreCase(addrType)) {
+            // Combined address: line1 = street, line2 = "ZIP City"
+            String parsedZip = zip;
+            String parsedCity = city;
+            if (line2 != null && parsedZip == null && parsedCity == null) {
+                int sp = line2.indexOf(' ');
+                if (sp > 0) {
+                    parsedZip = line2.substring(0, sp).trim();
+                    parsedCity = line2.substring(sp + 1).trim();
+                } else {
+                    parsedCity = line2;
+                }
+            }
+            addr = new PostalAddress(line1, null, null, parsedZip, parsedCity, null, country);
+        } else {
+            addr = new PostalAddress(line1, line2, null, zip, city, null, country);
+        }
+        return new Party(name, null, null, null, List.of(), addr.isEmpty() ? null : addr, null);
+    }
+
+    private void appendQrParty(List<String> out, Party party, boolean required) {
+        if (party == null || (party.name() == null && (party.address() == null || party.address().isEmpty()))) {
+            if (!required) {
+                for (int i = 0; i < 7; i++) {
+                    out.add("");
+                }
+                return;
+            }
+            out.add("S");
+            out.add("Unknown Creditor");
+            out.add("");
+            out.add("");
+            out.add("0000");
+            out.add("Unknown");
+            out.add("CH");
+            return;
+        }
+        PostalAddress a = party.address();
+        String street = a != null ? CodecUtils.nonBlankOrDefault(a.streetName(), "") : "";
+        String bldg = a != null ? CodecUtils.nonBlankOrDefault(a.buildingNumber(), "") : "";
+        // Split trailing building number if streetName contains both (e.g. "Bahnhofstrasse 10")
+        if (bldg.isEmpty() && street.matches(".+\\s+\\d+[A-Za-z]?$")) {
+            int lastSpace = street.lastIndexOf(' ');
+            bldg = street.substring(lastSpace + 1).trim();
+            street = street.substring(0, lastSpace).trim();
+        }
+        out.add("S");
+        out.add(truncate(CodecUtils.nonBlankOrDefault(party.name(), "Unknown"), 70));
+        out.add(truncate(street, 70));
+        out.add(truncate(bldg, 16));
+        out.add(truncate(a != null ? CodecUtils.nonBlankOrDefault(a.postalCode(), "") : "", 16));
+        out.add(truncate(a != null ? CodecUtils.nonBlankOrDefault(a.city(), "") : "", 35));
+        out.add(a != null && a.countryCode() != null ? a.countryCode().toUpperCase() : "CH");
+    }
+
+    private static String line(String[] lines, int index) {
+        if (index >= lines.length) {
+            return null;
+        }
+        String val = lines[index].trim();
+        return val.isEmpty() ? null : val;
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        String clean = s.replace("\r", " ").replace("\n", " ").trim();
+        return clean.length() <= max ? clean : clean.substring(0, max);
+    }
+
+    private static Integer parseSwicoNetDays(String termsCode) {
+        // e.g. "2:10;0:30" -> look for "0:<days>" or last ":<days>"
+        String[] parts = termsCode.split(";");
+        for (String part : parts) {
+            String[] kv = part.split(":");
+            if (kv.length == 2 && "0".equals(kv[0].trim())) {
+                try {
+                    return Integer.parseInt(kv[1].trim());
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return null;
+    }
+}
