@@ -60,16 +60,18 @@ class BusinessScenariosE2ETest {
                     .body("canonicalDocument.totals.payableAmount", is(216.20f));
         }
 
-        // Converting a Credit Note to Swiss QR-bill must emit LOSS_CREDIT_NOTE_TYPE warning
+        // Converting a Credit Note to Swiss QR-bill must fail closed: a QR-bill
+        // is a payment request and cannot carry a credit-note type or a
+        // negative amount, and this sample has no IBAN either. No placeholder
+        // IBAN and no invented reference may be emitted.
         given()
                 .contentType(ContentType.JSON)
                 .body(new ConversionRequestDto(
                         new String(creditNote, StandardCharsets.UTF_8), null, "SWISS_QR_BILL", null, null, null))
                 .when().post("/api/v1/documents/convert/detailed")
                 .then()
-                .statusCode(200)
-                .body("diagnostics.code", hasItem("LOSS_CREDIT_NOTE_TYPE"))
-                .body("diagnostics.code", hasItem("SWISS_QR_MISSING_IBAN"));
+                .statusCode(422)
+                .body("errorCode", equalTo("SWISS_QR_CREDIT_NOTE_UNSUPPORTED"));
     }
 
     @Test
@@ -103,30 +105,18 @@ class BusinessScenariosE2ETest {
                     new BigDecimal(parsed.getString("canonicalDocument.totals.payableAmount"))));
         }
 
-        // Converting multi-VAT invoice with non-QR IBAN + non-SCOR reference to Swiss QR-bill
-        // should emit LOSS_MULTIPLE_TAX_RATES and normalize the reference into valid ISO 11649 SCOR!
-        JsonPath qrResp = given()
+        // Converting multi-VAT invoice with non-QR IBAN + non-SCOR reference
+        // ("MULTI-VAT-55") to Swiss QR-bill must fail closed: a SCOR reference
+        // must not be invented from an arbitrary string, as the payment would
+        // then carry a reference the seller never issued.
+        given()
                 .contentType(ContentType.JSON)
                 .body(new ConversionRequestDto(
                         new String(multiVatUbl, StandardCharsets.UTF_8), null, "SWISS_QR_BILL", null, null, null))
                 .when().post("/api/v1/documents/convert/detailed")
                 .then()
-                .statusCode(200)
-                .body("diagnostics.code", hasItem("LOSS_MULTIPLE_TAX_RATES"))
-                .body("diagnostics.code", hasItem("SWISS_QR_NORMALIZED_SCOR"))
-                .body("outputText", containsString("SCOR\r\nRF"))
-                .extract().jsonPath();
-
-        // Re-validate the generated Swiss QR-bill to ensure normalized SCOR passes checksum validation with 0 warnings!
-        String qrText = qrResp.getString("outputText");
-        given()
-                .contentType("text/plain")
-                .body(qrText)
-                .when().post("/api/v1/documents/validate")
-                .then()
-                .statusCode(200)
-                .body("valid", is(true))
-                .body("warningCount", is(0));
+                .statusCode(422)
+                .body("errorCode", equalTo("SWISS_QR_INVALID_REFERENCE"));
     }
 
     @Test
