@@ -98,15 +98,25 @@ docs: document payload limit
 Versions follow [Semantic Versioning](https://semver.org/). Release
 automation via [Release Please](https://github.com/googleapis/release-please)
 is **prepared but not yet live**: `release-please-config.json` and
-`.release-please-manifest.json` (bootstrapped at `0.0.0`, initial version
-`1.0.0`) are committed, but `.github/workflows/release-please.yaml` does
-not exist yet. It must be added manually by the maintainer via the GitHub
-web UI (the Muse GitHub App lacks the `workflows` permission and cannot
-push workflow files). Until that workflow lands, no release pull request
-is maintained, no version tag exists, and the project is pre-release:
-`pom.xml` and the Quarkus application version carry `1.0.0-SNAPSHOT`
-while the OpenAPI document reports `1.0.0` (aligning these is a known
-follow-up). The first release is expected to be `v1.0.0`.
+`.release-please-manifest.json` are committed, but
+`.github/workflows/release-please.yaml` does not exist yet. It must be
+added manually by the maintainer via the GitHub web UI (the Muse GitHub
+App lacks the `workflows` permission and cannot push workflow files).
+Until that workflow lands, no release pull request is maintained, no
+version tag exists, and the project is pre-release. The first release is
+expected to be `v1.0.0`.
+
+The version string is **single-sourced from `pom.xml`**: its `<version>`
+(currently `1.0.0-SNAPSHOT`) is the only hand-written copy. Maven resource
+filtering stamps it into `application.properties`, so the Quarkus
+application version and the OpenAPI document's `info.version` always match
+the artifact being built, and the Release Please Maven release type only
+has to bump `pom.xml` (no `extra-files` needed). The manifest's `0.0.0`
+is not a version the project ever shipped: it is the Release Please
+bootstrap sentinel meaning "nothing released yet", which together with
+`initial-version: 1.0.0` in the config makes the first release pull
+request propose `1.0.0`. Do not "align" the manifest to the pom version —
+that would make the first release bump past `1.0.0` instead.
 
 Once the workflow is in place, the intended process is:
 

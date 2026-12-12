@@ -3,7 +3,7 @@
 # Then: docker build -f src/main/docker/Dockerfile.native -t ghcr.io/selbert/mmr:native-latest .
 #
 # The native binary is produced at target/<artifact>-runner, e.g.
-# target/einvoice-converter-platform-1.0.0-SNAPSHOT-runner.
+# target/einvoice-converter-platform-<version>-runner.
 #
 # Base image choice is constrained by the binary's dynamic links:
 # Quarkus 4 builds the native binary in a ubi10 GraalVM container, so the

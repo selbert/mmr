@@ -18,6 +18,7 @@
         <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
         <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
+        <resources-plugin.version>3.3.1</resources-plugin.version>
         <skipITs>true</skipITs>
         <surefire-plugin.version>3.5.3</surefire-plugin.version>
     </properties>
@@ -76,7 +77,30 @@
     </dependencies>
 
     <build>
+        <!-- Single-source version: pom.xml <version> is the only version
+             string in the project. Resource filtering stamps it into
+             application.properties (Quarkus application version and OpenAPI
+             info-version) via the @project.version@ placeholder. The @
+             delimiter (with default ${} delimiters disabled) keeps Quarkus
+             config expressions in that file untouched. Release Please
+             (Maven release type) therefore only has to bump pom.xml. -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+            </resource>
+        </resources>
         <plugins>
+            <plugin>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>${resources-plugin.version}</version>
+                <configuration>
+                    <useDefaultDelimiters>false</useDefaultDelimiters>
+                    <delimiters>
+                        <delimiter>@</delimiter>
+                    </delimiters>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>${quarkus.platform.group-id}</groupId>
                 <artifactId>quarkus-maven-plugin</artifactId>

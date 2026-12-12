@@ -1,1 +1,17 @@
-{"$schema":"https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json","packages":{".":{"bump-minor-pre-major":false,"bump-patch-for-minor-pre-major":false,"changelog-path":"CHANGELOG.md","draft":false,"include-component-in-tag":false,"include-v-in-tag":true,"initial-version":"1.0.0","package-name":"einvoice-converter-platform","prerelease":false,"release-type":"maven"}}}
+{
+    "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+    "packages": {
+        ".": {
+            "bump-minor-pre-major": false,
+            "bump-patch-for-minor-pre-major": false,
+            "changelog-path": "CHANGELOG.md",
+            "draft": false,
+            "include-component-in-tag": false,
+            "include-v-in-tag": true,
+            "initial-version": "1.0.0",
+            "package-name": "einvoice-converter-platform",
+            "prerelease": false,
+            "release-type": "maven"
+        }
+    }
+}

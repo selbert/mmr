@@ -65,4 +65,7 @@ live in `conversion.boundary`.
 Conventional Commits drive automatic semantic versioning via Release Please
 (`feat` minor, `fix`/`perf` patch, `feat!:`/`BREAKING CHANGE:` major).
 Squash-merge PRs with a conventional title. Do not bump `pom.xml` version or
-edit `CHANGELOG.md` by hand; the release PR does both. See CONTRIBUTING.md.
+edit `CHANGELOG.md` by hand; the release PR does both. `pom.xml` is the
+single source of the version string: resource filtering stamps it into
+`application.properties` (application + OpenAPI version), so never hardcode
+a version elsewhere. See CONTRIBUTING.md.
