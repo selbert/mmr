@@ -105,8 +105,10 @@ public class UblOrderCodec implements FormatCodec {
         String documentNumber = XmlHelper.text(root, "ID");
         LocalDate issueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(root, "IssueDate"));
         String currencyCode = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "DocumentCurrencyCode"), "CHF");
-        String buyerReference = XmlHelper.text(root, "BuyerReference");
-        String contractReference = XmlHelper.text(root, "ContractDocumentReference", "ID");
+        String buyerReference = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "CustomerReference"),
+                XmlHelper.text(root, "BuyerReference"));
+        String contractReference = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "Contract", "ID"),
+                XmlHelper.text(root, "ContractDocumentReference", "ID"));
 
         Element buyerWrapper = XmlHelper.firstChild(root, "BuyerCustomerParty");
         Party buyer = buyerWrapper != null ? parseParty(XmlHelper.firstChild(buyerWrapper, "Party")) : null;
@@ -228,10 +230,10 @@ public class UblOrderCodec implements FormatCodec {
         }
         XmlHelper.appendNS(doc, root, NS_CBC, "cbc:DocumentCurrencyCode", currency);
         if (order.buyerReference() != null) {
-            XmlHelper.appendNS(doc, root, NS_CBC, "cbc:BuyerReference", order.buyerReference());
+            XmlHelper.appendNS(doc, root, NS_CBC, "cbc:CustomerReference", order.buyerReference());
         }
         if (order.contractReference() != null) {
-            Element ref = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:ContractDocumentReference");
+            Element ref = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:Contract");
             XmlHelper.appendNS(doc, ref, NS_CBC, "cbc:ID", order.contractReference());
         }
         for (DocumentReference ref : order.additionalReferences()) {
@@ -251,21 +253,21 @@ public class UblOrderCodec implements FormatCodec {
 
         if (order.deliveryParty() != null || order.requestedDeliveryDate() != null) {
             Element delEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:Delivery");
-            if (order.deliveryParty() != null) {
-                if (order.deliveryParty().address() != null && !order.deliveryParty().address().isEmpty()) {
-                    Element locEl = XmlHelper.appendEmptyNS(doc, delEl, NS_CAC, "cac:DeliveryLocation");
-                    writeAddress(doc, locEl, "cac:Address", order.deliveryParty().address());
-                }
-                if (order.deliveryParty().name() != null) {
-                    Element dpEl = XmlHelper.appendEmptyNS(doc, delEl, NS_CAC, "cac:DeliveryParty");
-                    Element pnEl = XmlHelper.appendEmptyNS(doc, dpEl, NS_CAC, "cac:PartyName");
-                    XmlHelper.appendNS(doc, pnEl, NS_CBC, "cbc:Name", order.deliveryParty().name());
-                }
+            if (order.deliveryParty() != null
+                    && order.deliveryParty().address() != null && !order.deliveryParty().address().isEmpty()) {
+                Element locEl = XmlHelper.appendEmptyNS(doc, delEl, NS_CAC, "cac:DeliveryLocation");
+                writeAddress(doc, locEl, "cac:Address", order.deliveryParty().address());
             }
+            // UBL DeliveryType sequence: RequestedDeliveryPeriod precedes DeliveryParty.
             if (order.requestedDeliveryDate() != null) {
                 Element periodEl = XmlHelper.appendEmptyNS(doc, delEl, NS_CAC, "cac:RequestedDeliveryPeriod");
                 XmlHelper.appendNS(doc, periodEl, NS_CBC, "cbc:EndDate",
                         order.requestedDeliveryDate().format(CodecUtils.ISO_DATE));
+            }
+            if (order.deliveryParty() != null && order.deliveryParty().name() != null) {
+                Element dpEl = XmlHelper.appendEmptyNS(doc, delEl, NS_CAC, "cac:DeliveryParty");
+                Element pnEl = XmlHelper.appendEmptyNS(doc, dpEl, NS_CAC, "cac:PartyName");
+                XmlHelper.appendNS(doc, pnEl, NS_CBC, "cbc:Name", order.deliveryParty().name());
             }
         }
 
