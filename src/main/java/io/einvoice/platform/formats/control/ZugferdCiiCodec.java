@@ -417,19 +417,20 @@ public class ZugferdCiiCodec implements FormatCodec {
         }
 
         BigDecimal net = CodecUtils.effectiveTaxExclusiveAmount(invoice);
-        BigDecimal lineExt = invoice.totals() != null && invoice.totals().lineExtensionAmount() != null
-                ? invoice.totals().lineExtensionAmount() : net;
+        BigDecimal lineExt = CodecUtils.effectiveLineExtensionAmount(invoice);
         BigDecimal tax = CodecUtils.effectiveTaxTotalAmount(invoice);
         BigDecimal gross = CodecUtils.effectiveTaxInclusiveAmount(invoice);
         BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
 
         Element sum = XmlHelper.appendEmptyNS(doc, set, NS_RAM, "ram:SpecifiedTradeSettlementHeaderMonetarySummation");
         XmlHelper.appendNS(doc, sum, NS_RAM, "ram:LineTotalAmount", CodecUtils.formatAmount(lineExt));
-        if (invoice.totals() != null && invoice.totals().chargeTotalAmount() != null) {
-            XmlHelper.appendNS(doc, sum, NS_RAM, "ram:ChargeTotalAmount", CodecUtils.formatAmount(invoice.totals().chargeTotalAmount()));
+        BigDecimal chargeTotal = CodecUtils.effectiveChargeTotalAmount(invoice);
+        if (chargeTotal != null) {
+            XmlHelper.appendNS(doc, sum, NS_RAM, "ram:ChargeTotalAmount", CodecUtils.formatAmount(chargeTotal));
         }
-        if (invoice.totals() != null && invoice.totals().allowanceTotalAmount() != null) {
-            XmlHelper.appendNS(doc, sum, NS_RAM, "ram:AllowanceTotalAmount", CodecUtils.formatAmount(invoice.totals().allowanceTotalAmount()));
+        BigDecimal allowanceTotal = CodecUtils.effectiveAllowanceTotalAmount(invoice);
+        if (allowanceTotal != null) {
+            XmlHelper.appendNS(doc, sum, NS_RAM, "ram:AllowanceTotalAmount", CodecUtils.formatAmount(allowanceTotal));
         }
         XmlHelper.appendNS(doc, sum, NS_RAM, "ram:TaxBasisTotalAmount", CodecUtils.formatAmount(net));
         Element tt = XmlHelper.appendNS(doc, sum, NS_RAM, "ram:TaxTotalAmount", CodecUtils.formatAmount(tax));

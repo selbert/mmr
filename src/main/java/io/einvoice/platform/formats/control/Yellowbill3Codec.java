@@ -368,24 +368,17 @@ public class Yellowbill3Codec implements FormatCodec {
 
         Element summary = XmlHelper.appendEmpty(doc, inv, "Summary");
         BigDecimal net = CodecUtils.effectiveTaxExclusiveAmount(invoice);
-        BigDecimal lineExt = invoice.totals() != null && invoice.totals().lineExtensionAmount() != null
-                ? invoice.totals().lineExtensionAmount() : net;
+        BigDecimal lineExt = CodecUtils.effectiveLineExtensionAmount(invoice);
         BigDecimal taxTotal = CodecUtils.effectiveTaxTotalAmount(invoice);
         BigDecimal gross = CodecUtils.effectiveTaxInclusiveAmount(invoice);
         BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
 
         XmlHelper.append(doc, summary, "LineTotalAmount", CodecUtils.formatAmount(lineExt));
-        BigDecimal allowanceTotal = invoice.totals() != null ? invoice.totals().allowanceTotalAmount() : null;
-        if (allowanceTotal == null) {
-            allowanceTotal = sumAllowancesCharges(invoice, false);
-        }
+        BigDecimal allowanceTotal = CodecUtils.effectiveAllowanceTotalAmount(invoice);
         if (allowanceTotal != null) {
             XmlHelper.append(doc, summary, "AllowanceTotalAmount", CodecUtils.formatAmount(allowanceTotal));
         }
-        BigDecimal chargeTotal = invoice.totals() != null ? invoice.totals().chargeTotalAmount() : null;
-        if (chargeTotal == null) {
-            chargeTotal = sumAllowancesCharges(invoice, true);
-        }
+        BigDecimal chargeTotal = CodecUtils.effectiveChargeTotalAmount(invoice);
         if (chargeTotal != null) {
             XmlHelper.append(doc, summary, "ChargeTotalAmount", CodecUtils.formatAmount(chargeTotal));
         }
@@ -478,16 +471,6 @@ public class Yellowbill3Codec implements FormatCodec {
                 XmlHelper.append(doc, tax, "Rate", CodecUtils.formatRate(ac.taxRatePercent()));
             }
         }
-    }
-
-    private static BigDecimal sumAllowancesCharges(CanonicalInvoice invoice, boolean charge) {
-        BigDecimal sum = null;
-        for (AllowanceCharge ac : invoice.allowancesCharges()) {
-            if (ac.chargeIndicator() == charge && ac.amount() != null) {
-                sum = sum == null ? ac.amount() : sum.add(ac.amount());
-            }
-        }
-        return sum;
     }
 
     private Party parseParty(Element el) {

@@ -401,8 +401,7 @@ public class UblInvoiceCodec implements FormatCodec {
 
         List<LineItem> lines = CodecUtils.effectiveLineItems(invoice, diagnostics);
         BigDecimal net = CodecUtils.effectiveTaxExclusiveAmount(invoice);
-        BigDecimal lineExt = invoice.totals() != null && invoice.totals().lineExtensionAmount() != null
-                ? invoice.totals().lineExtensionAmount() : net;
+        BigDecimal lineExt = CodecUtils.effectiveLineExtensionAmount(invoice);
         BigDecimal gross = CodecUtils.effectiveTaxInclusiveAmount(invoice);
         BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
 
@@ -410,11 +409,13 @@ public class UblInvoiceCodec implements FormatCodec {
         appendCurrencyAmount(doc, lmtEl, "cbc:LineExtensionAmount", lineExt, currency);
         appendCurrencyAmount(doc, lmtEl, "cbc:TaxExclusiveAmount", net, currency);
         appendCurrencyAmount(doc, lmtEl, "cbc:TaxInclusiveAmount", gross, currency);
-        if (invoice.totals() != null && invoice.totals().allowanceTotalAmount() != null) {
-            appendCurrencyAmount(doc, lmtEl, "cbc:AllowanceTotalAmount", invoice.totals().allowanceTotalAmount(), currency);
+        BigDecimal allowanceTotal = CodecUtils.effectiveAllowanceTotalAmount(invoice);
+        if (allowanceTotal != null) {
+            appendCurrencyAmount(doc, lmtEl, "cbc:AllowanceTotalAmount", allowanceTotal, currency);
         }
-        if (invoice.totals() != null && invoice.totals().chargeTotalAmount() != null) {
-            appendCurrencyAmount(doc, lmtEl, "cbc:ChargeTotalAmount", invoice.totals().chargeTotalAmount(), currency);
+        BigDecimal chargeTotal = CodecUtils.effectiveChargeTotalAmount(invoice);
+        if (chargeTotal != null) {
+            appendCurrencyAmount(doc, lmtEl, "cbc:ChargeTotalAmount", chargeTotal, currency);
         }
         if (invoice.totals() != null && invoice.totals().prepaidAmount() != null) {
             appendCurrencyAmount(doc, lmtEl, "cbc:PrepaidAmount", invoice.totals().prepaidAmount(), currency);
