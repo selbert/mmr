@@ -63,12 +63,21 @@ public final class XmlHelper {
         return i < content.length && content[i] == '<';
     }
 
+    /**
+     * Detection-friendly parse: returns empty for non-XML or malformed
+     * input, but security and structural-limit rejections propagate as
+     * {@link ConversionException} (422 {@code XML_LIMIT_EXCEEDED} /
+     * {@code XML_DOCTYPE_NOT_ALLOWED}) so auto-detection surfaces them
+     * instead of reporting the payload as merely unrecognized.
+     */
     public static Optional<Document> tryParse(byte[] xmlBytes) {
         if (!looksLikeXml(xmlBytes)) {
             return Optional.empty();
         }
         try {
             return Optional.of(parse(xmlBytes));
+        } catch (ConversionException e) {
+            throw e;
         } catch (Exception e) {
             return Optional.empty();
         }
@@ -81,8 +90,9 @@ public final class XmlHelper {
     /**
      * Parses XML into a DOM document after enforcing the given structural
      * limits. Over-limit input throws {@link ConversionException} with HTTP
-     * 422 {@code XML_LIMIT_EXCEEDED}; malformed or DOCTYPE-bearing input
-     * throws {@link IllegalArgumentException}, as before.
+     * 422 {@code XML_LIMIT_EXCEEDED} and DOCTYPE-bearing input (XXE) with
+     * 422 {@code XML_DOCTYPE_NOT_ALLOWED}; merely malformed input throws
+     * {@link IllegalArgumentException}, as before.
      */
     public static Document parse(byte[] xmlBytes, XmlLimits limits) {
         enforceLimits(xmlBytes, limits);
@@ -125,8 +135,9 @@ public final class XmlHelper {
      * hostile document is rejected after reading only a prefix of it.
      * Attribute values are held to the same length limit as text nodes.
      *
-     * @throws ConversionException    HTTP 422 {@code XML_LIMIT_EXCEEDED} when a limit is exceeded
-     * @throws IllegalArgumentException when the input is not well-formed XML or carries a DOCTYPE
+     * @throws ConversionException    HTTP 422 {@code XML_LIMIT_EXCEEDED} when a limit is
+     *                                exceeded, 422 {@code XML_DOCTYPE_NOT_ALLOWED} on DOCTYPE
+     * @throws IllegalArgumentException when the input is not well-formed XML
      */
     public static void enforceLimits(byte[] xmlBytes, XmlLimits limits) {
         XMLInputFactory factory = XMLInputFactory.newFactory();
@@ -186,8 +197,8 @@ public final class XmlHelper {
                         }
                     }
                     case XMLStreamConstants.DTD, XMLStreamConstants.ENTITY_REFERENCE ->
-                            throw new IllegalArgumentException(
-                                    "Invalid XML payload: DOCTYPE declarations are not allowed");
+                            throw new ConversionException(422, "XML_DOCTYPE_NOT_ALLOWED",
+                                    "DOCTYPE declarations are not allowed in XML payloads");
                     default -> {
                         // Start/end document, comments, processing
                         // instructions: nothing structural to bound.

@@ -85,10 +85,20 @@ class XmlHelperTest {
     }
 
     @Test
-    void tryParseFailsClosedOnOverLimitInput() {
-        // Detection relies on tryParse: over-limit input must look like
-        // "no match", never crash or be accepted.
-        assertTrue(XmlHelper.tryParse(xml(nested(5_000))).isEmpty());
+    void tryParsePropagatesLimitRejectionForDetection() {
+        // Detection relies on tryParse: over-limit input must surface as
+        // 422 XML_LIMIT_EXCEEDED on the auto-detect path, not be swallowed
+        // into a plain "no match" / UNRECOGNIZED_FORMAT.
+        ConversionException ex = assertThrows(ConversionException.class,
+                () -> XmlHelper.tryParse(xml(nested(5_000))));
+        assertEquals(422, ex.httpStatus());
+        assertEquals("XML_LIMIT_EXCEEDED", ex.errorCode());
+    }
+
+    @Test
+    void tryParseStillReturnsEmptyForMalformedXml() {
+        assertTrue(XmlHelper.tryParse(xml("<root><unclosed>")).isEmpty());
+        assertTrue(XmlHelper.tryParse(xml("not xml at all")).isEmpty());
     }
 
     @Test
@@ -118,8 +128,13 @@ class XmlHelperTest {
                 <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
                 <Invoice><ID>&xxe;</ID></Invoice>
                 """;
-        assertThrows(IllegalArgumentException.class, () -> XmlHelper.parse(xml(xxe)));
-        assertTrue(XmlHelper.tryParse(xml(xxe)).isEmpty());
+        ConversionException ex = assertThrows(ConversionException.class,
+                () -> XmlHelper.parse(xml(xxe)));
+        assertEquals(422, ex.httpStatus());
+        assertEquals("XML_DOCTYPE_NOT_ALLOWED", ex.errorCode());
+        ConversionException detectEx = assertThrows(ConversionException.class,
+                () -> XmlHelper.tryParse(xml(xxe)));
+        assertEquals("XML_DOCTYPE_NOT_ALLOWED", detectEx.errorCode());
     }
 
     @Test
@@ -133,8 +148,10 @@ class XmlHelperTest {
                 ]>
                 <Invoice><ID>&lol3;</ID></Invoice>
                 """;
-        assertThrows(IllegalArgumentException.class, () -> XmlHelper.parse(xml(laughs)));
-        assertTrue(XmlHelper.tryParse(xml(laughs)).isEmpty());
+        ConversionException ex = assertThrows(ConversionException.class,
+                () -> XmlHelper.parse(xml(laughs)));
+        assertEquals("XML_DOCTYPE_NOT_ALLOWED", ex.errorCode());
+        assertThrows(ConversionException.class, () -> XmlHelper.tryParse(xml(laughs)));
     }
 
     @Test
