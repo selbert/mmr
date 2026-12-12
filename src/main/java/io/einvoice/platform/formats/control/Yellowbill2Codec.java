@@ -105,11 +105,24 @@ public class Yellowbill2Codec implements FormatCodec {
         Element header = XmlHelper.firstChild(bill, "Header");
         if (header != null) {
             String docType = XmlHelper.text(header, "DocumentType");
-            builder.typeCode("CREDITNOTE".equalsIgnoreCase(docType) || "CREDIT".equalsIgnoreCase(docType)
-                    ? InvoiceTypeCode.CREDIT_NOTE : InvoiceTypeCode.COMMERCIAL_INVOICE);
+            boolean credit = "CREDITNOTE".equalsIgnoreCase(docType) || "CREDIT".equalsIgnoreCase(docType);
+            if (docType == null || docType.isBlank()) {
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", "typeCode",
+                        "typeCode is missing in the source document; it will be defaulted to "
+                                + "INVOICE (380, commercial invoice) instead of being carried over from the source."));
+            } else if (!credit && !"INVOICE".equalsIgnoreCase(docType) && !"380".equals(docType.trim())) {
+                // Yellowbill 2 only knows INVOICE/CREDITNOTE; anything else collapses to a plain invoice.
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_TYPE_CODE", "typeCode",
+                        "Document type '" + docType.trim() + "' is not a recognized Yellowbill 2 type "
+                                + "(INVOICE/CREDITNOTE); it is collapsed to a commercial invoice (380) "
+                                + "and the original type is lost."));
+            }
+            builder.typeCode(credit ? InvoiceTypeCode.CREDIT_NOTE : InvoiceTypeCode.COMMERCIAL_INVOICE);
             builder.documentNumber(XmlHelper.text(header, "DocumentID"));
             builder.issueDate(CodecUtils.parseFlexibleDate(XmlHelper.text(header, "DocumentDate")));
-            builder.currencyCode(CodecUtils.nonBlankOrDefault(XmlHelper.text(header, "Currency"), "CHF"));
+            String rawCurrency = XmlHelper.text(header, "Currency");
+            CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"CHF\"");
+            builder.currencyCode(CodecUtils.nonBlankOrDefault(rawCurrency, "CHF"));
 
             Element sellerEl = XmlHelper.firstChild(header, "SenderParty");
             if (sellerEl == null) {
@@ -140,8 +153,7 @@ public class Yellowbill2Codec implements FormatCodec {
                 }
                 String refType = XmlHelper.text(payInfo, "ReferenceType");
                 if (refType == null && refNo != null) {
-                    refType = refNo.replaceAll("\\s+", "").matches("\\d{27}")
-                            ? PaymentMeans.REF_TYPE_QRR : PaymentMeans.REF_TYPE_NON;
+                    refType = SwissQrReferenceUtils.inferReferenceType(refNo);
                 }
                 BankAccount bank = iban != null ? new BankAccount(iban, bic, null, null) : null;
                 builder.paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER, refNo, refType, bank, null));
@@ -155,6 +167,10 @@ public class Yellowbill2Codec implements FormatCodec {
             for (Element ft : XmlHelper.children(header, "FreeText")) {
                 builder.addNote(XmlHelper.text(ft));
             }
+        }
+
+        if (header == null) {
+            builder.typeCode(CodecUtils.parseTypeCode(null, diagnostics));
         }
 
         // Line items: support both /Bill/LineItems/LineItem and /Bill/LineItem
@@ -230,8 +246,16 @@ public class Yellowbill2Codec implements FormatCodec {
             throw new IllegalArgumentException("Yellowbill 2 codec supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
-        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "CHF");
         CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "Yellowbill 2");
+        CodecUtils.warnIfTypeCodeCollapsed(invoice, diagnostics, "Yellowbill 2");
+        CodecUtils.warnIfTaxCategoryCollapsed(invoice, diagnostics, "Yellowbill 2");
+        if (invoice.seller() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "seller.name", "\"Unknown\"");
+        }
+        if (invoice.buyer() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "buyer.name", "\"Unknown\"");
+        }
         Document doc = XmlHelper.newDocument();
 
         Element envelope = doc.createElement("Envelope");
