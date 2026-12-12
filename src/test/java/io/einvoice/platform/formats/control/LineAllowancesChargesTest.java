@@ -23,9 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Line-level allowances/charges (EN 16931 BG-27/BG-28) must round-trip in
- * UBL and ZUGFeRD/CII instead of being silently dropped on parse and warned
- * as unsupported on serialize. Targets that cannot carry them (Yellowbill 2,
- * EDIFACT, SAP, Swiss QR-bill) must emit LOSS_LINE_ALLOWANCES_CHARGES.
+ * UBL, ZUGFeRD/CII and UN/EDIFACT (ALC segments) instead of being silently
+ * dropped on parse and warned as unsupported on serialize. Targets that
+ * cannot carry them (Yellowbill 2, SAP, Swiss QR-bill) must emit
+ * LOSS_LINE_ALLOWANCES_CHARGES.
  */
 class LineAllowancesChargesTest {
 
@@ -67,10 +68,33 @@ class LineAllowancesChargesTest {
     }
 
     @Test
+    void edifactLineAllowanceAndChargeRoundTrip() {
+        UnEdifactInvoicCodec edifact = new UnEdifactInvoicCodec();
+        SerializeResult out = edifact.serialize(invoiceWithLineAllowances());
+        String edi = new String(out.content(), StandardCharsets.UTF_8);
+        assertTrue(edi.contains("ALC+A"), edi);
+        assertTrue(edi.contains("ALC+C"), edi);
+        assertNoLineLossWarning(out);
+
+        CanonicalInvoice reparsed = edifact.parse(out.content(), DocumentType.INVOICE).document();
+        assertEquals(1, reparsed.lineItems().size());
+        List<AllowanceCharge> acs = reparsed.lineItems().getFirst().allowancesCharges();
+        assertEquals(2, acs.size());
+        assertFalse(acs.get(0).chargeIndicator());
+        assertEquals("95", acs.get(0).reasonCode());
+        assertAmount("20.00", acs.get(0).amount());
+        assertAmount("10.00", acs.get(0).multiplierPercent());
+        assertTrue(acs.get(1).chargeIndicator());
+        assertAmount("5.00", acs.get(1).amount());
+        // Document-level allowances stay empty: line detail is not promoted.
+        assertTrue(reparsed.allowancesCharges().isEmpty());
+    }
+
+    @Test
     void unsupportedTargetsWarnAboutLineAllowances() {
         CanonicalInvoice invoice = invoiceWithLineAllowances();
         assertLineLossWarning(new Yellowbill2Codec().serialize(invoice));
-        assertLineLossWarning(new UnEdifactInvoicCodec().serialize(invoice));
+        assertLineLossWarning(new SapIdocInvoicCodec().serialize(invoice));
     }
 
     private static void assertLineAllowances(CanonicalInvoice invoice) {
