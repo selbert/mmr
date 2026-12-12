@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
+       xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+       xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:UBLVersionID>2.1</cbc:UBLVersionID>
+  <cbc:CustomizationID>urn:fdc:peppol.eu:2017:poacc:ordering:3.0</cbc:CustomizationID>
+  <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:ordering:01:1.0</cbc:ProfileID>
+  <cbc:ID>PO-2026-5501</cbc:ID>
+  <cbc:IssueDate>2026-11-20</cbc:IssueDate>
+  <cbc:OrderTypeCode>220</cbc:OrderTypeCode>
+  <cbc:Note>Please deliver to the Zurich warehouse, dock 3</cbc:Note>
+  <cbc:DocumentCurrencyCode>CHF</cbc:DocumentCurrencyCode>
+  <cbc:BuyerReference>PROC-77</cbc:BuyerReference>
+  <cac:ContractDocumentReference>
+    <cbc:ID>CTR-2026-118</cbc:ID>
+  </cac:ContractDocumentReference>
+  <cac:BuyerCustomerParty>
+    <cac:Party>
+      <cbc:EndpointID schemeID="0088">7601000000099</cbc:EndpointID>
+      <cac:PartyIdentification>
+        <cbc:ID>CUST-CH-99</cbc:ID>
+      </cac:PartyIdentification>
+      <cac:PartyName>
+        <cbc:Name>Muster GmbH</cbc:Name>
+      </cac:PartyName>
+      <cac:PostalAddress>
+        <cbc:StreetName>Limmatstrasse 12</cbc:StreetName>
+        <cbc:CityName>Zurich</cbc:CityName>
+        <cbc:PostalZone>8005</cbc:PostalZone>
+        <cac:Country>
+          <cbc:IdentificationCode>CH</cbc:IdentificationCode>
+        </cac:Country>
+      </cac:PostalAddress>
+      <cac:PartyLegalEntity>
+        <cbc:RegistrationName>Muster GmbH</cbc:RegistrationName>
+      </cac:PartyLegalEntity>
+    </cac:Party>
+  </cac:BuyerCustomerParty>
+  <cac:SellerSupplierParty>
+    <cac:Party>
+      <cbc:EndpointID schemeID="0088">7601000000001</cbc:EndpointID>
+      <cac:PartyIdentification>
+        <cbc:ID>SUP-CH-01</cbc:ID>
+      </cac:PartyIdentification>
+      <cac:PartyName>
+        <cbc:Name>Alpine Cloud AG</cbc:Name>
+      </cac:PartyName>
+      <cac:PostalAddress>
+        <cbc:StreetName>Bahnhofstrasse 42</cbc:StreetName>
+        <cbc:CityName>Zurich</cbc:CityName>
+        <cbc:PostalZone>8001</cbc:PostalZone>
+        <cac:Country>
+          <cbc:IdentificationCode>CH</cbc:IdentificationCode>
+        </cac:Country>
+      </cac:PostalAddress>
+      <cac:PartyTaxScheme>
+        <cbc:CompanyID>CHE-123.456.789 MWST</cbc:CompanyID>
+        <cac:TaxScheme>
+          <cbc:ID>VAT</cbc:ID>
+        </cac:TaxScheme>
+      </cac:PartyTaxScheme>
+      <cac:PartyLegalEntity>
+        <cbc:RegistrationName>Alpine Cloud AG</cbc:RegistrationName>
+      </cac:PartyLegalEntity>
+    </cac:Party>
+  </cac:SellerSupplierParty>
+  <cac:Delivery>
+    <cac:DeliveryLocation>
+      <cac:Address>
+        <cbc:StreetName>Limmatstrasse 12</cbc:StreetName>
+        <cbc:CityName>Zurich</cbc:CityName>
+        <cbc:PostalZone>8005</cbc:PostalZone>
+        <cac:Country>
+          <cbc:IdentificationCode>CH</cbc:IdentificationCode>
+        </cac:Country>
+      </cac:Address>
+    </cac:DeliveryLocation>
+    <cac:DeliveryParty>
+      <cac:PartyName>
+        <cbc:Name>Muster GmbH Warehouse</cbc:Name>
+      </cac:PartyName>
+    </cac:DeliveryParty>
+    <cac:RequestedDeliveryPeriod>
+      <cbc:StartDate>2026-12-08</cbc:StartDate>
+      <cbc:EndDate>2026-12-10</cbc:EndDate>
+    </cac:RequestedDeliveryPeriod>
+  </cac:Delivery>
+  <cac:AnticipatedMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="CHF">5900.00</cbc:LineExtensionAmount>
+    <cbc:TaxExclusiveAmount currencyID="CHF">5900.00</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="CHF">5900.00</cbc:TaxInclusiveAmount>
+    <cbc:PayableAmount currencyID="CHF">5900.00</cbc:PayableAmount>
+  </cac:AnticipatedMonetaryTotal>
+  <cac:OrderLine>
+    <cac:LineItem>
+      <cbc:ID>1</cbc:ID>
+      <cbc:Quantity unitCode="C62">2</cbc:Quantity>
+      <cbc:LineExtensionAmount currencyID="CHF">5000.00</cbc:LineExtensionAmount>
+      <cac:Delivery>
+        <cac:RequestedDeliveryPeriod>
+          <cbc:EndDate>2026-12-10</cbc:EndDate>
+        </cac:RequestedDeliveryPeriod>
+      </cac:Delivery>
+      <cac:Price>
+        <cbc:PriceAmount currencyID="CHF">2500.00</cbc:PriceAmount>
+      </cac:Price>
+      <cac:Item>
+        <cbc:Description>42U server rack with power distribution</cbc:Description>
+        <cbc:Name>Server Rack</cbc:Name>
+        <cac:SellersItemIdentification>
+          <cbc:ID>SKU-RACK-42</cbc:ID>
+        </cac:SellersItemIdentification>
+        <cac:StandardItemIdentification>
+          <cbc:ID>7640123456789</cbc:ID>
+        </cac:StandardItemIdentification>
+      </cac:Item>
+    </cac:LineItem>
+  </cac:OrderLine>
+  <cac:OrderLine>
+    <cac:LineItem>
+      <cbc:ID>2</cbc:ID>
+      <cbc:Quantity unitCode="C62">5</cbc:Quantity>
+      <cbc:LineExtensionAmount currencyID="CHF">900.00</cbc:LineExtensionAmount>
+      <cac:Price>
+        <cbc:PriceAmount currencyID="CHF">180.00</cbc:PriceAmount>
+      </cac:Price>
+      <cac:Item>
+        <cbc:Description>24-port gigabit network switch</cbc:Description>
+        <cbc:Name>Network Switch</cbc:Name>
+        <cac:SellersItemIdentification>
+          <cbc:ID>SKU-SW-24</cbc:ID>
+        </cac:SellersItemIdentification>
+      </cac:Item>
+    </cac:LineItem>
+  </cac:OrderLine>
+</Order>
