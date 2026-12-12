@@ -17,6 +17,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -274,7 +275,8 @@ class ValidationSecurityAndOpsE2ETest {
                 .when().get("/api/v1/documents/formats")
                 .then()
                 .statusCode(200)
-                .body("size()", is(0));
+                .body("size()", is(1))
+                .body("id", hasItem("UBL_ORDER"));
 
         // OpenAPI spec documents all endpoints
         given()

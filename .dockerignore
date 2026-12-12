@@ -1,4 +1,7 @@
-target/
+# NOTE: do NOT exclude target/ here. Both Dockerfiles COPY built artifacts
+# from target/ (JVM: target/quarkus-app/quarkus-run.jar, native: target/*-runner),
+# and the Maven build runs in CI before the docker build step. Excluding it
+# makes the build fail with "failed to compute cache key: ... not found".
 .git/
 .idea/
 *.log

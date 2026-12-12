@@ -49,11 +49,43 @@ class ConversionMatrixTest {
     }};
 
     @Test
-    void registersAllSevenInvoiceFormats() {
-        assertEquals(7, registry.allCodecs().size());
+    void registersAllFormatsIncludingUblOrder() {
+        // 7 invoice formats + UBL Order (the first ORDER format).
+        assertEquals(8, registry.allCodecs().size());
         for (FormatId id : SAMPLES.keySet()) {
             assertTrue(registry.findCodec(id).isPresent(), "Missing codec for " + id);
         }
+        assertTrue(registry.findCodec(FormatId.UBL_ORDER).isPresent(), "Missing codec for UBL_ORDER");
+        assertEquals(1, registry.codecsFor(DocumentType.ORDER).size());
+    }
+
+    @Test
+    void autoDetectsUblOrderSampleAndConvertsOrderToItself() throws IOException {
+        byte[] raw = readSample("/samples/sample-ubl-order.xml");
+        DetectionResult detected = detectionService.detectOrThrow(raw, null);
+        assertEquals(FormatId.UBL_ORDER, detected.formatId());
+        assertEquals(DocumentType.ORDER, detected.documentType());
+        assertTrue(detected.confidence() >= 0.95);
+
+        CanonicalOrder source = (CanonicalOrder) engine
+                .parseAndValidate(raw, null, null, null).document();
+        assertEquals("PO-2026-5501", source.documentNumber());
+        assertEquals(2, source.lineItems().size());
+
+        ConversionResult result = engine.convert(raw, FormatId.UBL_ORDER, null, null, null);
+        assertEquals(FormatId.UBL_ORDER, result.sourceFormat());
+        assertEquals(FormatId.UBL_ORDER, result.targetFormat());
+        assertEquals(DocumentType.ORDER, result.documentType());
+        assertTrue(result.verified(), "Order -> Order conversion should verify cleanly");
+        assertFalse(result.hasErrors());
+
+        CanonicalOrder roundTripped = (CanonicalOrder) engine
+                .parseAndValidate(result.outputContent(), null, null, null).document();
+        assertEquals(source.documentNumber(), roundTripped.documentNumber());
+        assertEquals(source.buyer().name(), roundTripped.buyer().name());
+        assertEquals(source.seller().name(), roundTripped.seller().name());
+        assertEquals(source.lineItems().size(), roundTripped.lineItems().size());
+        assertEquals(0, source.totals().payableAmount().compareTo(roundTripped.totals().payableAmount()));
     }
 
     @Test

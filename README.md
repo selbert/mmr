@@ -11,6 +11,7 @@ A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming 
 | `YELLOWBILL_2` | `yb2`, `yellowbill2` | PostFinance Yellowbill 2.0 (`ybInvoice 2.0.5`: `/Envelope/Body/Bill`) | `application/xml` |
 | `YELLOWBILL_3` | `yb3`, `yellowbill3` | PostFinance Yellowbill 3.0 (`ybInvoice 3.0.1`: `/Envelope/Body/Invoice`) | `application/xml` |
 | `UBL_21` | `ubl`, `ubi`, `peppol` | OASIS UBL 2.1 Invoice & CreditNote (Peppol BIS Billing 3.0 / EN 16931) | `application/xml` |
+| `UBL_ORDER` | `ubl_order`, `peppol_order` | OASIS UBL 2.1 Order (Peppol BIS Ordering 3.0) — the first `ORDER` document format | `application/xml` |
 | `ZUGFERD_CII` | `zugferd`, `facturx`, `cii` | UN/CEFACT Cross-Industry Invoice D16B (ZUGFeRD 2.x / Factur-X / XRechnung) | `application/xml` |
 | `SAP_IDOC_INVOIC` | `idoc`, `invoic02` | SAP IDoc `INVOIC02` / `INVOIC01` XML (`EDI_DC40`, `E1EDK*`, `E1EDP*`, `E1EDS01`) | `application/xml` |
 | `UNEDIFACT_INVOIC` | `unedi`, `edifact` | UN/EDIFACT `INVOIC` (`D:96A:UN` / `D:01B:UN`) | `application/edifact` |
@@ -27,10 +28,14 @@ A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming 
   4. `CapabilityLossAnalyzer` — compares populated source fields against target format capabilities and emits structured `WARNING`/`INFO` diagnostics
   5. `FormatCodec.serialize(...)` — produces the target format (synthesizing summary line items or valid QRR/SCOR references when needed)
 
-### Extending to Orders (or New Formats)
+### Orders
+
+Orders are no longer just an extension point: `UBL_ORDER` (OASIS UBL 2.1 Order, Peppol BIS Ordering 3.0) is a first-class format. It auto-detects `Order` documents, parses them into `CanonicalOrder`, and converts Order → Order through the same pipeline (detection, validation via `OrderValidator`, loss analysis, post-conversion verification). Orders cannot convert to invoice formats (or vice versa): the engine rejects them with `400 TARGET_UNSUPPORTED_DOCUMENT_TYPE`.
+
+### Extending to More Formats
 
 1. `CanonicalOrder`, `OrderLineItem`, `DocumentType.ORDER`, and `OrderValidator` are already part of the core engine.
-2. To add an Order format (e.g. UBL 2.1 Order, SAP IDoc `ORDERS05`, UN/EDIFACT `ORDERS`, openTRANS), create a new `@ApplicationScoped` class implementing `FormatCodec` with `DocumentType.ORDER` in its `FormatDescriptor` (or add `DocumentType.ORDER` handling to an existing codec).
+2. To add another Order format (e.g. SAP IDoc `ORDERS05`, UN/EDIFACT `ORDERS`, openTRANS), create a new `@ApplicationScoped` class implementing `FormatCodec` with `DocumentType.ORDER` in its `FormatDescriptor`. Use a separate `FormatId` (like `UBL_ORDER`) rather than extending an invoice codec, so an Order document is never detected as an Invoice.
 3. No changes to `FormatRegistry`, `FormatDetectionService`, `ConversionEngine`, or `ConversionResource` are required.
 
 ## Running Locally
