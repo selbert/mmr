@@ -1,5 +1,6 @@
 package io.einvoice.platform.formats.control;
 
+import io.einvoice.platform.documents.entity.AllowanceCharge;
 import io.einvoice.platform.documents.entity.CanonicalInvoice;
 import io.einvoice.platform.documents.entity.LineItem;
 import io.einvoice.platform.documents.entity.MonetaryTotals;
@@ -330,6 +331,13 @@ public final class CodecUtils {
             warnDefaultedNumericValue(diagnostics, null, "lineItems[0].taxRatePercent",
                     "defaulted to a 0.00 tax rate on the synthesized summary line");
         }
+        if (payableIsOnlyKnownAmount(invoice)) {
+            diagnostics.add(ConversionDiagnostic.warning("PAYABLE_AMOUNT_TREATED_AS_NET", "totals.payableAmount",
+                    "Only the payable (gross) amount is known; no tax total or tax-exclusive amount is "
+                            + "available, so the payable amount is written as the net amount of the "
+                            + "synthesized summary line at a 0% tax rate. The tax contained in the "
+                            + "payable amount, if any, is lost."));
+        }
         TaxCategory category = invoice.taxSubtotals().isEmpty() ? TaxCategory.STANDARD
                 : invoice.taxSubtotals().getFirst().category();
         String description = !invoice.notes().isEmpty() ? invoice.notes().getFirst()
@@ -388,21 +396,37 @@ public final class CodecUtils {
                             "defaulted to 0.00 (lineItems[" + i + "].lineExtensionAmount is missing)");
                 }
                 BigDecimal rate = nonNull(item.taxRatePercent(), BigDecimal.ZERO);
-                String key = cat.code() + ":" + rate.stripTrailingZeros().toPlainString();
+                String key = subtotalKey(cat, rate);
                 BigDecimal lineNet = nonNull(item.lineExtensionAmount(), BigDecimal.ZERO);
-                BigDecimal lineTax = lineNet.multiply(rate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
-                grouped.merge(key, new TaxSubtotal(lineNet, lineTax, cat, rate, null),
+                grouped.merge(key, new TaxSubtotal(lineNet, BigDecimal.ZERO, cat, rate, null),
                         (a, b) -> new TaxSubtotal(
                                 a.taxableAmount().add(b.taxableAmount()),
-                                a.taxAmount().add(b.taxAmount()),
+                                BigDecimal.ZERO,
                                 a.category(),
                                 a.ratePercent(),
                                 a.exemptionReason()));
             }
-            return new ArrayList<>(grouped.values());
+            applyDocumentAllowancesCharges(invoice, grouped, diagnostics);
+            // Tax is computed on the allowance/charge-adjusted taxable amount
+            // (EN 16931 BT-116/BT-117), not on the raw line sum.
+            List<TaxSubtotal> result = new ArrayList<>();
+            for (TaxSubtotal ts : grouped.values()) {
+                BigDecimal tax = ts.taxableAmount().multiply(nonNull(ts.ratePercent(), BigDecimal.ZERO))
+                        .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                result.add(new TaxSubtotal(ts.taxableAmount(), tax, ts.category(), ts.ratePercent(),
+                        ts.exemptionReason()));
+            }
+            return result;
         }
         BigDecimal net = effectiveTaxExclusiveAmount(invoice);
         BigDecimal tax = effectiveTaxTotalAmount(invoice);
+        if (diagnostics != null && payableIsOnlyKnownAmount(invoice)) {
+            diagnostics.add(ConversionDiagnostic.warning("PAYABLE_AMOUNT_TREATED_AS_NET", "totals.payableAmount",
+                    "Only the payable (gross) amount is known; no tax total or tax-exclusive amount is "
+                            + "available, so the synthesized tax subtotal treats the payable amount as "
+                            + "the taxable amount at a 0% tax rate. The tax contained in the payable "
+                            + "amount, if any, is lost."));
+        }
         if (diagnostics != null && (invoice.totals() == null || invoice.totals().taxTotalAmount() == null)
                 && net.compareTo(BigDecimal.ZERO) != 0) {
             warnDefaultedNumericValue(diagnostics, null, "totals.taxTotalAmount",
@@ -415,11 +439,142 @@ public final class CodecUtils {
         return List.of(new TaxSubtotal(net, tax, rate.compareTo(BigDecimal.ZERO) > 0 ? TaxCategory.STANDARD : TaxCategory.ZERO_RATED, rate, null));
     }
 
-    public static BigDecimal effectiveTaxExclusiveAmount(CanonicalInvoice invoice) {
+    /**
+     * Document-level allowance total (EN 16931 BT-107): the declared total when
+     * present, otherwise the sum of the document allowance detail, otherwise
+     * {@code null} so callers can omit the element entirely.
+     */
+    public static BigDecimal effectiveAllowanceTotalAmount(CanonicalInvoice invoice) {
         MonetaryTotals t = invoice.totals();
-        if (t != null && t.taxExclusiveAmount() != null) {
-            return t.taxExclusiveAmount();
+        if (t != null && t.allowanceTotalAmount() != null) {
+            return t.allowanceTotalAmount();
         }
+        return sumDocumentAllowancesCharges(invoice, false);
+    }
+
+    /**
+     * Document-level charge total (EN 16931 BT-108): the declared total when
+     * present, otherwise the sum of the document charge detail, otherwise
+     * {@code null} so callers can omit the element entirely.
+     */
+    public static BigDecimal effectiveChargeTotalAmount(CanonicalInvoice invoice) {
+        MonetaryTotals t = invoice.totals();
+        if (t != null && t.chargeTotalAmount() != null) {
+            return t.chargeTotalAmount();
+        }
+        return sumDocumentAllowancesCharges(invoice, true);
+    }
+
+    private static BigDecimal sumDocumentAllowancesCharges(CanonicalInvoice invoice, boolean charge) {
+        BigDecimal sum = null;
+        for (AllowanceCharge ac : invoice.allowancesCharges()) {
+            if (ac.chargeIndicator() == charge && ac.amount() != null) {
+                sum = sum == null ? ac.amount() : sum.add(ac.amount());
+            }
+        }
+        return sum;
+    }
+
+    private static BigDecimal allowanceTotalOrZero(CanonicalInvoice invoice) {
+        return nonNull(effectiveAllowanceTotalAmount(invoice), BigDecimal.ZERO);
+    }
+
+    private static BigDecimal chargeTotalOrZero(CanonicalInvoice invoice) {
+        return nonNull(effectiveChargeTotalAmount(invoice), BigDecimal.ZERO);
+    }
+
+    private static BigDecimal prepaidOrZero(CanonicalInvoice invoice) {
+        MonetaryTotals t = invoice.totals();
+        return t != null && t.prepaidAmount() != null ? t.prepaidAmount() : BigDecimal.ZERO;
+    }
+
+    private static BigDecimal roundingOrZero(CanonicalInvoice invoice) {
+        MonetaryTotals t = invoice.totals();
+        return t != null && t.roundingAmount() != null ? t.roundingAmount() : BigDecimal.ZERO;
+    }
+
+    /**
+     * True when the payable (gross) amount is the only monetary amount known:
+     * deriving a net amount from it necessarily treats gross as net at 0% tax,
+     * which callers with diagnostics must warn about
+     * (PAYABLE_AMOUNT_TREATED_AS_NET) instead of doing silently.
+     */
+    private static boolean payableIsOnlyKnownAmount(CanonicalInvoice invoice) {
+        MonetaryTotals t = invoice.totals();
+        return t != null && t.payableAmount() != null
+                && t.taxExclusiveAmount() == null && t.lineExtensionAmount() == null
+                && t.taxInclusiveAmount() == null && t.taxTotalAmount() == null
+                && invoice.lineItems().isEmpty() && invoice.taxSubtotals().isEmpty();
+    }
+
+    private static String subtotalKey(TaxCategory category, BigDecimal rate) {
+        return category.code() + ":" + rate.stripTrailingZeros().toPlainString();
+    }
+
+    /**
+     * Applies document-level allowances/charges to the synthesized tax
+     * subtotals: each allowance reduces, each charge increases, the taxable
+     * amount of its tax category/rate group (EN 16931 BT-116). An allowance or
+     * charge whose category/rate does not identify exactly one group is
+     * applied to the single group when there is only one; otherwise it is
+     * left unallocated and warned about instead of silently overstating the
+     * taxable amount.
+     */
+    private static void applyDocumentAllowancesCharges(CanonicalInvoice invoice,
+                                                       Map<String, TaxSubtotal> grouped,
+                                                       List<ConversionDiagnostic> diagnostics) {
+        for (int i = 0; i < invoice.allowancesCharges().size(); i++) {
+            AllowanceCharge ac = invoice.allowancesCharges().get(i);
+            String path = "allowancesCharges[" + i + "]";
+            if (ac.amount() == null) {
+                if (diagnostics != null) {
+                    warnDefaultedNumericValue(diagnostics, null, path + ".amount",
+                            "defaulted to 0.00 in the synthesized tax subtotals");
+                }
+                continue;
+            }
+            BigDecimal signed = ac.chargeIndicator() ? ac.amount() : ac.amount().negate();
+            String key = null;
+            if (ac.taxCategory() != null && ac.taxRatePercent() != null) {
+                key = subtotalKey(ac.taxCategory(), ac.taxRatePercent());
+            } else if (ac.taxCategory() != null) {
+                List<String> matching = grouped.keySet().stream()
+                        .filter(k -> k.startsWith(ac.taxCategory().code() + ":"))
+                        .toList();
+                if (matching.size() == 1) {
+                    key = matching.getFirst();
+                }
+            } else if (grouped.size() == 1) {
+                key = grouped.keySet().iterator().next();
+            }
+            if (key == null) {
+                if (diagnostics != null) {
+                    diagnostics.add(ConversionDiagnostic.warning("TAX_SUBTOTAL_ALLOWANCE_UNALLOCATED", path,
+                            "Document-level " + (ac.chargeIndicator() ? "charge" : "allowance") + " of "
+                                    + ac.amount() + " has no tax category/rate identifying a single tax "
+                                    + "subtotal group, so it could not be allocated in the synthesized tax "
+                                    + "breakdown; the taxable amounts may be overstated."));
+                }
+                continue;
+            }
+            TaxSubtotal existing = grouped.get(key);
+            if (existing == null) {
+                grouped.put(key, new TaxSubtotal(signed, BigDecimal.ZERO, ac.taxCategory(),
+                        ac.taxRatePercent(), null));
+            } else {
+                grouped.put(key, new TaxSubtotal(existing.taxableAmount().add(signed), BigDecimal.ZERO,
+                        existing.category(), existing.ratePercent(), existing.exemptionReason()));
+            }
+        }
+    }
+
+    /**
+     * Line extension total (EN 16931 BT-106): declared total, else sum of line
+     * net amounts, else tax-exclusive amount with document allowances added
+     * back and charges removed (BT-109 = BT-106 - BT-107 + BT-108).
+     */
+    public static BigDecimal effectiveLineExtensionAmount(CanonicalInvoice invoice) {
+        MonetaryTotals t = invoice.totals();
         if (t != null && t.lineExtensionAmount() != null) {
             return t.lineExtensionAmount();
         }
@@ -429,48 +584,102 @@ public final class CodecUtils {
                     .filter(v -> v != null)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         }
-        if (t != null && t.payableAmount() != null && t.taxTotalAmount() != null) {
-            return t.payableAmount().subtract(t.taxTotalAmount());
-        }
-        return t != null && t.payableAmount() != null ? t.payableAmount() : BigDecimal.ZERO;
+        return effectiveTaxExclusiveAmount(invoice)
+                .add(allowanceTotalOrZero(invoice))
+                .subtract(chargeTotalOrZero(invoice));
     }
 
+    /**
+     * Tax-exclusive total (EN 16931 BT-109): declared total, else line
+     * extension total minus document allowances plus document charges, else
+     * derived backwards from tax-inclusive/payable amounts (accounting for
+     * prepaid and rounding amounts). When only the payable amount is known it
+     * is returned as-is; that gross-as-net fallback is warned about by the
+     * diagnostics-aware callers (see PAYABLE_AMOUNT_TREATED_AS_NET).
+     */
+    public static BigDecimal effectiveTaxExclusiveAmount(CanonicalInvoice invoice) {
+        MonetaryTotals t = invoice.totals();
+        if (t != null && t.taxExclusiveAmount() != null) {
+            return t.taxExclusiveAmount();
+        }
+        if ((t != null && t.lineExtensionAmount() != null) || !invoice.lineItems().isEmpty()) {
+            BigDecimal lineTotal = t != null && t.lineExtensionAmount() != null
+                    ? t.lineExtensionAmount()
+                    : invoice.lineItems().stream()
+                            .map(LineItem::lineExtensionAmount)
+                            .filter(v -> v != null)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+            return lineTotal.subtract(allowanceTotalOrZero(invoice)).add(chargeTotalOrZero(invoice));
+        }
+        if (t != null && t.taxInclusiveAmount() != null) {
+            return t.taxInclusiveAmount().subtract(effectiveTaxTotalAmount(invoice));
+        }
+        if (t != null && t.payableAmount() != null) {
+            return t.payableAmount().add(prepaidOrZero(invoice)).subtract(roundingOrZero(invoice))
+                    .subtract(effectiveTaxTotalAmount(invoice));
+        }
+        return BigDecimal.ZERO;
+    }
+
+    /**
+     * Tax total (EN 16931 BT-110): when a tax breakdown is present its sum is
+     * authoritative (BR-CO-14), so the header total can never disagree with
+     * the breakdown written alongside it. Otherwise the declared total, else
+     * tax-inclusive minus tax-exclusive, else the tax synthesized from line
+     * items and document allowances/charges.
+     */
     public static BigDecimal effectiveTaxTotalAmount(CanonicalInvoice invoice) {
         MonetaryTotals t = invoice.totals();
-        if (t != null && t.taxTotalAmount() != null) {
-            return t.taxTotalAmount();
-        }
-        if (!invoice.taxSubtotals().isEmpty()) {
+        if (!invoice.taxSubtotals().isEmpty()
+                && invoice.taxSubtotals().stream().anyMatch(ts -> ts.taxAmount() != null)) {
             return invoice.taxSubtotals().stream()
                     .map(TaxSubtotal::taxAmount)
                     .filter(v -> v != null)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         }
+        if (t != null && t.taxTotalAmount() != null) {
+            return t.taxTotalAmount();
+        }
         if (t != null && t.taxInclusiveAmount() != null && t.taxExclusiveAmount() != null) {
             return t.taxInclusiveAmount().subtract(t.taxExclusiveAmount());
+        }
+        if (!invoice.lineItems().isEmpty()) {
+            return effectiveTaxSubtotals(invoice).stream()
+                    .map(TaxSubtotal::taxAmount)
+                    .filter(v -> v != null)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
         }
         return BigDecimal.ZERO;
     }
 
+    /**
+     * Tax-inclusive total (EN 16931 BT-112): declared total, else payable
+     * amount with prepaid removed and rounding reversed
+     * (BT-115 = BT-112 - BT-113 + BT-114), else tax-exclusive plus tax total.
+     */
     public static BigDecimal effectiveTaxInclusiveAmount(CanonicalInvoice invoice) {
         MonetaryTotals t = invoice.totals();
         if (t != null && t.taxInclusiveAmount() != null) {
             return t.taxInclusiveAmount();
         }
         if (t != null && t.payableAmount() != null) {
-            return t.payableAmount();
+            return t.payableAmount().add(prepaidOrZero(invoice)).subtract(roundingOrZero(invoice));
         }
         return effectiveTaxExclusiveAmount(invoice).add(effectiveTaxTotalAmount(invoice));
     }
 
+    /**
+     * Payable amount (EN 16931 BT-115): declared total, else tax-inclusive
+     * amount minus prepaid amount plus rounding amount.
+     */
     public static BigDecimal effectivePayableAmount(CanonicalInvoice invoice) {
         MonetaryTotals t = invoice.totals();
         if (t != null && t.payableAmount() != null) {
             return t.payableAmount();
         }
-        BigDecimal gross = effectiveTaxInclusiveAmount(invoice);
-        BigDecimal prepaid = t != null && t.prepaidAmount() != null ? t.prepaidAmount() : BigDecimal.ZERO;
-        return gross.subtract(prepaid);
+        return effectiveTaxInclusiveAmount(invoice)
+                .subtract(prepaidOrZero(invoice))
+                .add(roundingOrZero(invoice));
     }
 
     public static BigDecimal nonNull(BigDecimal value, BigDecimal fallback) {
