@@ -72,12 +72,21 @@ public class ConversionEngine {
         if (explicitSourceFormat != null) {
             FormatCodec sourceCodec = registry.requireCodec(explicitSourceFormat);
             sourceFormat = sourceCodec.descriptor().id();
-            DetectionResult hint = sourceCodec.detect(rawContent, fileNameHint);
+            // Sniff once (also surfaces XML limit/DOCTYPE rejections) and
+            // report how well the payload actually matches the asserted
+            // format instead of claiming confidence 1.0 unconditionally.
+            // No sniff match means "user-asserted, unverified": 0.5, and
+            // parsing below remains the authority.
+            DetectionResult hint = detectionService.detect(rawContent, fileNameHint)
+                    .candidates().stream()
+                    .filter(c -> c.formatId().equals(sourceFormat))
+                    .findFirst()
+                    .orElse(null);
             documentType = explicitDocumentType != null ? explicitDocumentType
-                    : (hint.documentType() != null ? hint.documentType()
+                    : (hint != null && hint.documentType() != null ? hint.documentType()
                     : sourceCodec.descriptor().supportedDocumentTypes().iterator().next());
-            confidence = 1.0;
-            detectedVersion = hint.detectedVersion();
+            confidence = hint != null ? hint.confidence() : 0.5;
+            detectedVersion = hint != null ? hint.detectedVersion() : null;
         } else {
             DetectionResult detected = detectionService.detectOrThrow(rawContent, fileNameHint);
             sourceFormat = detected.formatId();
