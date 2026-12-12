@@ -2,15 +2,15 @@
 
 ## Prerequisites
 
-- Java 25 (Temurin) and Maven (the `./mvnw` wrapper is included)
+- Java 25 (Temurin) and Maven (the `mvnw` wrapper is included; it is committed without the executable bit, mode 100644, so invoke it as `bash ./mvnw`)
 - Docker, only if you want to build the container images
 
 ## Build and test
 
 ```bash
-./mvnw test                              # unit + REST/E2E tests
-./mvnw verify -DskipITs=false           # also runs PackagedPlatformIT (full 7x7 matrix)
-./mvnw quarkus:dev                       # dev mode with hot reload + Swagger UI
+bash ./mvnw test                              # unit + REST/E2E tests
+bash ./mvnw verify -DskipITs=false           # also runs PackagedPlatformIT (full 7x7 matrix)
+bash ./mvnw quarkus:dev                       # dev mode with hot reload + Swagger UI
 ```
 
 CI (`.github/workflows/ci.yaml`) runs the same `verify` on every push and pull
@@ -95,10 +95,20 @@ docs: document payload limit
 
 ## Versioning and releases
 
-Versions follow [Semantic Versioning](https://semver.org/) and are automated
-with [Release Please](https://github.com/googleapis/release-please)
-(`release-please-config.json`, `.release-please-manifest.json`,
-`.github/workflows/release-please.yaml`):
+Versions follow [Semantic Versioning](https://semver.org/). Release
+automation via [Release Please](https://github.com/googleapis/release-please)
+is **prepared but not yet live**: `release-please-config.json` and
+`.release-please-manifest.json` (bootstrapped at `0.0.0`, initial version
+`1.0.0`) are committed, but `.github/workflows/release-please.yaml` does
+not exist yet. It must be added manually by the maintainer via the GitHub
+web UI (the Muse GitHub App lacks the `workflows` permission and cannot
+push workflow files). Until that workflow lands, no release pull request
+is maintained, no version tag exists, and the project is pre-release:
+`pom.xml` and the Quarkus application version carry `1.0.0-SNAPSHOT`
+while the OpenAPI document reports `1.0.0` (aligning these is a known
+follow-up). The first release is expected to be `v1.0.0`.
+
+Once the workflow is in place, the intended process is:
 
 1. Conventional Commits landing on `main` are collected by Release Please,
    which opens (and keeps updating) a **release pull request** proposing the
@@ -109,11 +119,11 @@ with [Release Please](https://github.com/googleapis/release-please)
    is always a deliberate, reviewable step.
 3. The CI workflow builds and pushes the JVM and native Docker images for
    `v*` tags, so a release also publishes versioned images
-   (`ghcr.io/selbert/mmr:X.Y.Z`, `ghcr.io/selbert/mmr:native-X.Y.Z`).
+   (`ghcr.io/selbert/mmr:vX.Y.Z`, `ghcr.io/selbert/mmr:native-vX.Y.Z`).
 
 Notes:
 
-- Between releases `pom.xml` carries the last released version (Release
+- Between releases `pom.xml` will carry the last released version (Release
   Please does not re-add `-SNAPSHOT`); the release pull request is the only
   place the version changes. Do not bump the version or edit `CHANGELOG.md`
   by hand.
@@ -122,5 +132,19 @@ Notes:
   automatically. To avoid that, create a fine-grained personal access token
   (contents and pull-requests write on this repository) and store it as the
   `RELEASE_PLEASE_TOKEN` Actions secret; the release workflow uses it when
-  present and falls back to `GITHUB_TOKEN` otherwise. Without it, run the CI
-  workflow manually (`workflow_dispatch`) after a release.
+  present and falls back to `GITHUB_TOKEN` otherwise.
+- Without that secret there is currently **no complete manual fallback**:
+  running the CI workflow manually (`workflow_dispatch`) builds only the
+  native image (tagged `native-sha-<short>` off `main`); the JVM Docker job
+  runs only on pushes to `main` and `v*` tags, so a manual dispatch never
+  publishes the versioned JVM image. Use the `RELEASE_PLEASE_TOKEN` secret
+  for versioned release images.
+
+## Dependency updates
+
+[Mend Renovate](https://www.mend.io/renovate/) is active on this repository
+(`renovate.json`, currently the `config:recommended` preset) and proposes
+dependency update pull requests (Maven dependencies, GitHub Actions,
+Docker base images). Automerge for patch/minor updates once CI is green is
+planned configuration tuning and is **not live yet**; major updates and
+Quarkus platform updates remain manual-review merges.

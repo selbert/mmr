@@ -144,7 +144,8 @@ class ConversionMatrixTest {
                         sourceCanonical.totals().payableAmount().compareTo(roundTripped.totals().payableAmount()),
                         "Payable amount mismatch for " + sourceFormat + " -> " + targetFormat);
 
-                assertExtendedFieldsSurvive(sourceFormat, targetFormat, sourceCanonical, roundTripped);
+                assertExtendedFieldsSurvive(sourceFormat, targetFormat, sourceCanonical, roundTripped,
+                        result.diagnostics());
 
                 // verified=true must never coexist with LOSS_* warnings or
                 // post-conversion mismatches: lossy conversions (e.g. any
@@ -172,7 +173,8 @@ class ConversionMatrixTest {
      * separate and document what it cannot carry.
      */
     private void assertExtendedFieldsSurvive(FormatId sourceFormat, FormatId targetFormat,
-                                             CanonicalInvoice src, CanonicalInvoice out) {
+                                             CanonicalInvoice src, CanonicalInvoice out,
+                                             List<ConversionDiagnostic> diagnostics) {
         String pair = sourceFormat + " -> " + targetFormat;
         boolean qrTarget = targetFormat == FormatId.SWISS_QR_BILL;
         boolean qrSource = sourceFormat == FormatId.SWISS_QR_BILL;
@@ -204,22 +206,34 @@ class ConversionMatrixTest {
                     "Non-Swiss seller VAT id must not be fabricated for " + pair + ", got " + out.seller().vatId());
         }
 
-        // Payment means: IBAN and payment reference survive everywhere.
-        // (The payment-means code 58/SEPA is downgraded to 30 by
-        // Yellowbill/SAP/EDIFACT/QR, and SAP/EDIFACT re-parse a SCOR
-        // reference as type NON — known losses, reported for the next
-        // review cycle, so code/reference-type are only asserted where
-        // they genuinely survive: UBL and CII targets.)
+        // Payment means: IBAN, payment reference and reference type survive
+        // everywhere (SAP/EDIFACT/Yellowbill infer QRR/SCOR from the
+        // checksum-valid reference on re-parse). Only UBL/CII carry the
+        // payment-means code; other targets downgrade it to 30, which must
+        // be announced with a LOSS_PAYMENT_MEANS_CODE warning, never silent.
         assertNotNull(out.paymentMeans(), "Payment means lost for " + pair);
         assertEquals(src.paymentMeans().bankAccount().iban(), out.paymentMeans().bankAccount().iban(),
                 "IBAN mismatch for " + pair);
         assertEquals(src.paymentMeans().paymentReference(), out.paymentMeans().paymentReference(),
                 "Payment reference mismatch for " + pair);
+        assertEquals(src.paymentMeans().referenceType(), out.paymentMeans().referenceType(),
+                "Payment reference type mismatch for " + pair);
+        boolean lossWarned = diagnostics.stream().anyMatch(d ->
+                d.severity() == DiagnosticSeverity.WARNING && "LOSS_PAYMENT_MEANS_CODE".equals(d.code()));
         if (targetFormat == FormatId.UBL_21 || targetFormat == FormatId.ZUGFERD_CII) {
             assertEquals(src.paymentMeans().paymentMeansCode(), out.paymentMeans().paymentMeansCode(),
                     "Payment means code mismatch for " + pair);
-            assertEquals(src.paymentMeans().referenceType(), out.paymentMeans().referenceType(),
-                    "Payment reference type mismatch for " + pair);
+            assertFalse(lossWarned, "Unexpected LOSS_PAYMENT_MEANS_CODE for " + pair);
+        } else {
+            assertEquals("30", out.paymentMeans().paymentMeansCode(),
+                    "Payment means code should downgrade to 30 for " + pair);
+            if ("30".equals(src.paymentMeans().paymentMeansCode())) {
+                assertFalse(lossWarned, "Unexpected LOSS_PAYMENT_MEANS_CODE for " + pair);
+            } else {
+                assertTrue(lossWarned,
+                        "Downgrading payment-means code " + src.paymentMeans().paymentMeansCode()
+                                + " must warn LOSS_PAYMENT_MEANS_CODE for " + pair);
+            }
         }
 
         // Payment terms: due date and discount survive everywhere. Net days
@@ -303,12 +317,10 @@ class ConversionMatrixTest {
                         "Line amount mismatch for " + pair);
                 assertEquals(s.taxCategory(), o.taxCategory(), "Line tax category mismatch for " + pair);
                 assertAmountEquals(s.taxRatePercent(), o.taxRatePercent(), "Line tax rate mismatch for " + pair);
-                if (s.sellerItemId() != null) {
-                    assertEquals(s.sellerItemId(), o.sellerItemId(), "Seller item id mismatch for " + pair);
-                }
-                // SAP IDoc synthesizes sellerItemId "1" when the source has
-                // none — known behaviour, reported for the next review
-                // cycle, so a null source id is not asserted.
+                // Seller item id must round-trip exactly, including null:
+                // no codec may fabricate one (SAP IDoc used to synthesize
+                // it from the line id).
+                assertEquals(s.sellerItemId(), o.sellerItemId(), "Seller item id mismatch for " + pair);
             }
         }
     }
