@@ -166,7 +166,7 @@ public class ConversionEngine {
 
         // Post-conversion attribute verification step
         PostConversionAttributeVerifier.VerificationOutcome verification =
-                outputVerifier.verify(parsed.document(), serialized.content(), targetCodec);
+                outputVerifier.verify(parsed.document(), serialized.content(), targetCodec, allDiagnostics);
         allDiagnostics.addAll(verification.diagnostics());
 
         String baseName = sanitizeFileName(parsed.document().documentNumber());
