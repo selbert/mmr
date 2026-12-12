@@ -30,17 +30,23 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * PaymentTerms must survive a serialize -> parse round-trip through UBL 2.1,
- * SAP IDoc INVOIC and UN/EDIFACT INVOIC. UBL and SAP IDoc can express every
- * field; EDIFACT PAT carries description + due date only, so a cash discount
- * must produce a WARNING diagnostic there instead of being dropped silently.
- * Plain unit tests, no Quarkus needed.
+ * PaymentTerms handling must be consistent across codecs: net days are
+ * derived from issue -> due date on parse wherever a due date is carried
+ * (UBL, SAP, EDIFACT, Yellowbill 2/3, CII, Swiss QR-bill via Swico S1), and
+ * a cash discount a format cannot express (EDIFACT, Yellowbill 2/3, CII)
+ * must produce a LOSS_PAYMENT_TERMS_DISCOUNT warning instead of being
+ * dropped silently. UBL/SAP express every field; Swiss QR-bill carries
+ * discount + net days in Swico S1 field 40. Plain unit tests, no Quarkus.
  */
 class PaymentTermsRoundTripTest {
 
     private final UblInvoiceCodec ubl = new UblInvoiceCodec();
     private final SapIdocInvoicCodec sap = new SapIdocInvoicCodec();
     private final UnEdifactInvoicCodec edifact = new UnEdifactInvoicCodec();
+    private final Yellowbill2Codec yellowbill2 = new Yellowbill2Codec();
+    private final Yellowbill3Codec yellowbill3 = new Yellowbill3Codec();
+    private final ZugferdCiiCodec cii = new ZugferdCiiCodec();
+    private final SwissQrBillCodec qrBill = new SwissQrBillCodec();
 
     private static CanonicalInvoice richInvoice() {
         return CanonicalInvoice.builder()
@@ -151,6 +157,103 @@ class PaymentTermsRoundTripTest {
         assertNotNull(reparsed.paymentTerms());
         assertEquals(LocalDate.of(2026, 12, 15), reparsed.paymentTerms().dueDate());
         assertEquals(30, reparsed.paymentTerms().netDays());
+    }
+
+
+    @Test
+    void yellowbill2RoundTripDerivesNetDaysAndWarnsAboutDiscount() {
+        assertDueDateOnlyCodec(yellowbill2);
+    }
+
+    @Test
+    void yellowbill3RoundTripDerivesNetDaysAndWarnsAboutDiscount() {
+        assertDueDateOnlyCodec(yellowbill3);
+    }
+
+    @Test
+    void ciiRoundTripDerivesNetDaysAndWarnsAboutDiscount() {
+        assertDueDateOnlyCodec(cii);
+    }
+
+    /** Yellowbill 2/3 and CII carry description + due date only. */
+    private void assertDueDateOnlyCodec(FormatCodec codec) {
+        SerializeResult serialized = codec.serialize(richInvoice());
+        List<String> warningPaths = serialized.diagnostics().stream()
+                .filter(d -> d.severity() == DiagnosticSeverity.WARNING
+                        && "LOSS_PAYMENT_TERMS_DISCOUNT".equals(d.code()))
+                .map(ConversionDiagnostic::fieldPath)
+                .toList();
+        assertTrue(warningPaths.contains("paymentTerms.discountPercent"),
+                "Discount percent loss must be warned, got: " + serialized.diagnostics());
+        assertTrue(warningPaths.contains("paymentTerms.discountDays"),
+                "Discount days loss must be warned, got: " + serialized.diagnostics());
+
+        CanonicalInvoice reparsed = (CanonicalInvoice) codec.parse(serialized.content(), DocumentType.INVOICE).document();
+        // Net days derived from issue date (2026-11-15) -> due date (2026-12-15).
+        assertTerms(reparsed.paymentTerms(), "Net 30 days",
+                LocalDate.of(2026, 12, 15), 30, null, null);
+    }
+
+    @Test
+    void swissQrRoundTripPreservesNetDaysAndDiscountViaSwico() {
+        SerializeResult serialized = qrBill.serialize(richInvoice());
+        String payload = new String(serialized.content(), StandardCharsets.UTF_8);
+        assertTrue(payload.contains("/40/2:10;0:30"),
+                "Swico field 40 should carry discount and net days, got: " + payload);
+        assertTrue(serialized.diagnostics().stream()
+                        .noneMatch(d -> "LOSS_PAYMENT_TERMS_DISCOUNT".equals(d.code())),
+                "Discount is carried by Swico, so no loss warning expected: " + serialized.diagnostics());
+
+        CanonicalInvoice reparsed = qrBill.parse(serialized.content(), DocumentType.INVOICE).document();
+        assertNotNull(reparsed.paymentTerms());
+        assertEquals(30, reparsed.paymentTerms().netDays());
+        assertEquals(LocalDate.of(2026, 12, 15), reparsed.paymentTerms().dueDate());
+        assertEquals(0, new BigDecimal("2").compareTo(reparsed.paymentTerms().discountPercent()));
+        assertEquals(10, reparsed.paymentTerms().discountDays());
+    }
+
+    @Test
+    void swissQrUsesPaymentTermsDueDateWhenHeaderDueDateAbsent() {
+        // richInvoice has no header dueDate, only paymentTerms.dueDate/netDays:
+        // field 40 must still be written (previously only invoice.dueDate counted).
+        CanonicalInvoice termsOnly = CanonicalInvoice.builder()
+                .documentNumber("INV-2026-1003")
+                .issueDate(LocalDate.of(2026, 11, 15))
+                .currencyCode("CHF")
+                .seller(new Party("Alpine Cloud AG", null, "S1", null, List.of(), null, null))
+                .buyer(new Party("Buyer AG", null, "B1", null, List.of(), null, null))
+                .paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER, null,
+                        PaymentMeans.REF_TYPE_NON,
+                        new BankAccount("CH9300762011623852957", null, null, null), null))
+                .paymentTerms(new PaymentTerms(null, LocalDate.of(2026, 12, 15), null, null, null))
+                .totals(new MonetaryTotals(null, null, null, null, null, null, null, null, new BigDecimal("216.20")))
+                .build();
+        String payload = new String(qrBill.serialize(termsOnly).content(), StandardCharsets.UTF_8);
+        assertTrue(payload.contains("/40/0:30"),
+                "Net days should be derived from terms due date, got: " + payload);
+    }
+
+    @Test
+    void swissQrWarnsWhenDueDateCannotBeCarried() {
+        // Due date known but no issue date and no net days: Swico field 40
+        // (net days) cannot represent it, so warn instead of dropping silently.
+        CanonicalInvoice noIssue = CanonicalInvoice.builder()
+                .documentNumber("INV-2026-1004")
+                .currencyCode("CHF")
+                .seller(new Party("Alpine Cloud AG", null, "S1", null, List.of(), null, null))
+                .buyer(new Party("Buyer AG", null, "B1", null, List.of(), null, null))
+                .paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER, null,
+                        PaymentMeans.REF_TYPE_NON,
+                        new BankAccount("CH9300762011623852957", null, null, null), null))
+                .paymentTerms(new PaymentTerms(null, LocalDate.of(2026, 12, 15), null, new BigDecimal("2.00"), 10))
+                .totals(new MonetaryTotals(null, null, null, null, null, null, null, null, new BigDecimal("216.20")))
+                .build();
+        SerializeResult serialized = qrBill.serialize(noIssue);
+        List<String> codes = serialized.diagnostics().stream().map(ConversionDiagnostic::code).toList();
+        assertTrue(codes.contains("LOSS_PAYMENT_TERMS_DUE_DATE"),
+                "Uncarriable due date must be warned, got: " + serialized.diagnostics());
+        assertTrue(codes.contains("LOSS_PAYMENT_TERMS_DISCOUNT"),
+                "Discount without net days must be warned, got: " + serialized.diagnostics());
     }
 
     private CanonicalInvoice roundTrip(io.einvoice.platform.formats.entity.FormatCodec codec, CanonicalInvoice invoice) {

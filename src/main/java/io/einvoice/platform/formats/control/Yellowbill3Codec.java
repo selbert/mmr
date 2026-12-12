@@ -113,7 +113,8 @@ public class Yellowbill3Codec implements FormatCodec {
             String docType = XmlHelper.text(header, "DocumentType");
             builder.typeCode(CodecUtils.parseTypeCode(docType, diagnostics));
             builder.documentNumber(XmlHelper.text(header, "DocumentID"));
-            builder.issueDate(CodecUtils.parseFlexibleDate(XmlHelper.text(header, "DocumentDate")));
+            LocalDate issueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(header, "DocumentDate"));
+            builder.issueDate(issueDate);
             String rawCurrency = XmlHelper.text(header, "Currency");
             CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"CHF\"");
             builder.currencyCode(CodecUtils.nonBlankOrDefault(rawCurrency, "CHF"));
@@ -146,7 +147,8 @@ public class Yellowbill3Codec implements FormatCodec {
                 builder.dueDate(due);
                 String desc = XmlHelper.text(ptEl, "Description");
                 if (desc != null || due != null) {
-                    builder.paymentTerms(new PaymentTerms(desc, due, null, null, null));
+                    builder.paymentTerms(new PaymentTerms(desc, due,
+                            CodecUtils.netDaysBetween(issueDate, due), null, null));
                 }
                 Element paymentSrc = sp != null ? sp : ptEl;
                 String iban = XmlHelper.text(paymentSrc, "IBAN");
@@ -331,8 +333,8 @@ public class Yellowbill3Codec implements FormatCodec {
             writeParty(doc, header, "OtherParty", "DP", invoice.deliveryParty());
         }
 
-        LocalDate dueDate = invoice.dueDate() != null ? invoice.dueDate()
-                : (invoice.paymentTerms() != null ? invoice.paymentTerms().dueDate() : null);
+        CodecUtils.warnIfPaymentTermsDiscountUnsupported(invoice, diagnostics, "Yellowbill 3");
+        LocalDate dueDate = CodecUtils.effectiveDueDate(invoice, issueDate);
         if (invoice.paymentMeans() != null || dueDate != null || invoice.paymentTerms() != null) {
             Element pt = XmlHelper.appendEmpty(doc, header, "PaymentTerms");
             if (invoice.paymentTerms() != null) {

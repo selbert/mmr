@@ -119,7 +119,8 @@ public class Yellowbill2Codec implements FormatCodec {
             }
             builder.typeCode(credit ? InvoiceTypeCode.CREDIT_NOTE : InvoiceTypeCode.COMMERCIAL_INVOICE);
             builder.documentNumber(XmlHelper.text(header, "DocumentID"));
-            builder.issueDate(CodecUtils.parseFlexibleDate(XmlHelper.text(header, "DocumentDate")));
+            LocalDate issueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(header, "DocumentDate"));
+            builder.issueDate(issueDate);
             String rawCurrency = XmlHelper.text(header, "Currency");
             CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"CHF\"");
             builder.currencyCode(CodecUtils.nonBlankOrDefault(rawCurrency, "CHF"));
@@ -160,7 +161,8 @@ public class Yellowbill2Codec implements FormatCodec {
 
                 String termsDesc = XmlHelper.text(payInfo, "PaymentTerms");
                 if (termsDesc != null || due != null) {
-                    builder.paymentTerms(new PaymentTerms(termsDesc, due, null, null, null));
+                    builder.paymentTerms(new PaymentTerms(termsDesc, due,
+                            CodecUtils.netDaysBetween(issueDate, due), null, null));
                 }
             }
 
@@ -294,8 +296,8 @@ public class Yellowbill2Codec implements FormatCodec {
             XmlHelper.append(doc, aa, "BuyerReference", invoice.buyerReference());
         }
 
-        LocalDate dueDate = invoice.dueDate() != null ? invoice.dueDate()
-                : (invoice.paymentTerms() != null ? invoice.paymentTerms().dueDate() : null);
+        CodecUtils.warnIfPaymentTermsDiscountUnsupported(invoice, diagnostics, "Yellowbill 2");
+        LocalDate dueDate = CodecUtils.effectiveDueDate(invoice, issueDate);
         if (invoice.paymentMeans() != null || dueDate != null || invoice.paymentTerms() != null) {
             Element pi = XmlHelper.appendEmpty(doc, header, "PaymentInformation");
             if (dueDate != null) {

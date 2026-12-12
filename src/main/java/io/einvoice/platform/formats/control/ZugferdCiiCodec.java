@@ -101,11 +101,13 @@ public class ZugferdCiiCodec implements FormatCodec {
         String guideline = XmlHelper.text(root, "ExchangedDocumentContext",
                 "GuidelineSpecifiedDocumentContextParameter", "ID");
 
+        LocalDate issueDate = null;
         Element exDoc = XmlHelper.firstChild(root, "ExchangedDocument");
         if (exDoc != null) {
             builder.documentNumber(XmlHelper.text(exDoc, "ID"));
             builder.typeCode(CodecUtils.parseTypeCode(XmlHelper.text(exDoc, "TypeCode"), diagnostics));
-            builder.issueDate(CodecUtils.parseFlexibleDate(XmlHelper.text(exDoc, "IssueDateTime", "DateTimeString")));
+            issueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(exDoc, "IssueDateTime", "DateTimeString"));
+            builder.issueDate(issueDate);
             for (Element noteEl : XmlHelper.children(exDoc, "IncludedNote")) {
                 builder.addNote(XmlHelper.text(noteEl, "Content"));
             }
@@ -196,7 +198,8 @@ public class ZugferdCiiCodec implements FormatCodec {
                 if (ptEl != null) {
                     LocalDate due = CodecUtils.parseFlexibleDate(XmlHelper.text(ptEl, "DueDateDateTime", "DateTimeString"));
                     builder.dueDate(due);
-                    builder.paymentTerms(new PaymentTerms(XmlHelper.text(ptEl, "Description"), due, null, null, null));
+                    builder.paymentTerms(new PaymentTerms(XmlHelper.text(ptEl, "Description"), due,
+                            CodecUtils.netDaysBetween(issueDate, due), null, null));
                 }
 
                 Element sumEl = XmlHelper.firstChild(set, "SpecifiedTradeSettlementHeaderMonetarySummation");
@@ -392,8 +395,8 @@ public class ZugferdCiiCodec implements FormatCodec {
             writeAllowanceCharge(doc, set, ac);
         }
 
-        LocalDate dueDate = invoice.dueDate() != null ? invoice.dueDate()
-                : (invoice.paymentTerms() != null ? invoice.paymentTerms().dueDate() : null);
+        CodecUtils.warnIfPaymentTermsDiscountUnsupported(invoice, diagnostics, "ZUGFeRD/CII");
+        LocalDate dueDate = CodecUtils.effectiveDueDate(invoice, issueDate);
         if (dueDate != null || (invoice.paymentTerms() != null && invoice.paymentTerms().description() != null)) {
             Element pt = XmlHelper.appendEmptyNS(doc, set, NS_RAM, "ram:SpecifiedTradePaymentTerms");
             if (invoice.paymentTerms() != null) {
