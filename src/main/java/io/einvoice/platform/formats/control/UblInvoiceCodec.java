@@ -64,6 +64,7 @@ public class UblInvoiceCodec implements FormatCodec {
                     FormatCapability.MULTIPLE_TAX_RATES,
                     FormatCapability.ALLOWANCES_CHARGES,
                     FormatCapability.PAYMENT_TERMS,
+                    FormatCapability.PAYMENT_MEANS_CODE,
                     FormatCapability.BANK_ACCOUNT,
                     FormatCapability.BILLING_PERIOD,
                     FormatCapability.ORDER_REFERENCE,

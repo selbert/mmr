@@ -1,6 +1,6 @@
 # E-Invoice & Business Document Converter Platform
 
-[![CI](https://github.com/selbert/mmr/actions/workflows/ci.yml/badge.svg)](https://github.com/selbert/mmr/actions/workflows/ci.yml)
+[![CI](https://github.com/selbert/mmr/actions/workflows/ci.yaml/badge.svg)](https://github.com/selbert/mmr/actions/workflows/ci.yaml)
 
 A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming electronic invoices and converts them to an equivalent document in any supported target format via an EN 16931-inspired canonical hub-and-spoke model — with transparent loss-of-fidelity diagnostics and first-class extensibility for **Orders** and future business documents.
 
@@ -52,15 +52,17 @@ Orders are no longer just an extension point: `UBL_ORDER` (OASIS UBL 2.1 Order, 
 
 ## Running Locally
 
+> Note: `mvnw` is committed without the executable bit (mode 100644), so invoke it as `bash ./mvnw`.
+
 ```bash
 # Run full test suite (includes 7x7 conversion matrix & REST integration tests)
-./mvnw test
+bash ./mvnw test
 
 # Run the full suite including the packaged-application integration tests
-./mvnw verify -DskipITs=false
+bash ./mvnw verify -DskipITs=false
 
 # Start Quarkus 4 dev mode (hot reload + Swagger UI)
-./mvnw quarkus:dev
+bash ./mvnw quarkus:dev
 ```
 
 Once running:
@@ -85,8 +87,8 @@ Pre-built images are published to GitHub Container Registry on every push to `ma
 
 | Image | Tag | Description |
 | --- | --- | --- |
-| `ghcr.io/selbert/mmr` | `latest`, `sha-<short>`, `<version>` | JVM (fast-jar) image |
-| `ghcr.io/selbert/mmr` | `native-latest`, `native-<version>` | GraalVM native image |
+| `ghcr.io/selbert/mmr` | `latest`, `sha-<short>`, `vX.Y.Z` (on version tags) | JVM (fast-jar) image |
+| `ghcr.io/selbert/mmr` | `native-latest`, `native-vX.Y.Z` (on version tags) | GraalVM native image |
 
 ```bash
 # JVM image
@@ -103,11 +105,11 @@ Build the images locally:
 
 ```bash
 # JVM image (requires a packaged build first)
-./mvnw package -DskipTests
+bash ./mvnw package -DskipTests
 docker build -f src/main/docker/Dockerfile.jvm -t ghcr.io/selbert/mmr:latest .
 
 # Native image (GraalVM container build)
-./mvnw package -Pnative -Dquarkus.native.container-build=true -DskipTests
+bash ./mvnw package -Pnative -Dquarkus.native.container-build=true -DskipTests
 docker build -f src/main/docker/Dockerfile.native -t ghcr.io/selbert/mmr:native-latest .
 ```
 
@@ -117,6 +119,24 @@ Incoming documents are limited to **10 MiB** by default. Larger payloads are rej
 
 ```properties
 app.max-payload-bytes=10485760
+```
+
+The HTTP layer additionally bounds request bodies before they are
+materialized in memory, so the payload limit also bounds memory/disk use:
+`quarkus.http.limits.max-body-size=14M` (headroom over the 10 MiB document
+limit for Base64 expansion and multipart overhead; the decoded document is
+still capped at 10 MiB) and
+`quarkus.http.limits.max-multipart-file-size=10M` for a single uploaded
+file. Keep these in sync with `app.max-payload-bytes` if you change it.
+
+XML inputs are additionally bounded before DOM parsing to resist
+entity-expansion and deeply-nested-document attacks. Documents exceeding
+any limit are rejected with HTTP `422 XML_LIMIT_EXCEEDED`:
+
+```properties
+app.xml.max-depth=100
+app.xml.max-elements=100000
+app.xml.max-text-length=100000
 ```
 
 ## REST API Quick Examples
@@ -142,12 +162,25 @@ curl -X POST http://localhost:8080/api/v1/documents/convert/upload \
 ## Versioning
 
 This project uses [Semantic Versioning](https://semver.org/) driven by
-[Conventional Commits](https://www.conventionalcommits.org/) and automated
-with [Release Please](https://github.com/googleapis/release-please): `feat`
-commits bump the minor version, `fix`/`perf` bump the patch version, and
-breaking changes (`feat!:` or a `BREAKING CHANGE:` footer) bump the major
-version. Release Please maintains a release pull request with the next
-version, the `CHANGELOG.md` entry and the `pom.xml` bump; merging it tags
-`vX.Y.Z`, publishes the GitHub Release, and CI publishes the versioned
-Docker images. See [CONTRIBUTING.md](CONTRIBUTING.md) for the commit format
-and release process.
+[Conventional Commits](https://www.conventionalcommits.org/), with
+[Release Please](https://github.com/googleapis/release-please) as the
+intended automation: `feat` commits bump the minor version, `fix`/`perf`
+bump the patch version, and breaking changes (`feat!:` or a
+`BREAKING CHANGE:` footer) bump the major version.
+
+**Current state: pre-release, automation not yet live.** The Release Please
+configuration (`release-please-config.json`, manifest bootstrapped at
+`0.0.0`, initial version `1.0.0`) is committed, but the workflow file
+(`.github/workflows/release-please.yaml`) still has to be added manually by
+the maintainer via the GitHub web UI, so no release pull request is being
+maintained yet and no version tag exists. Until then `pom.xml` and the
+Quarkus application version carry `1.0.0-SNAPSHOT` while the OpenAPI
+document reports `1.0.0`; aligning these strings is a known follow-up once
+Release Please is live. The first release is expected to be `v1.0.0`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the commit format and the
+release process, including the optional `RELEASE_PLEASE_TOKEN` secret.
+
+Dependency updates are proposed by [Mend Renovate](https://www.mend.io/renovate/)
+(`renovate.json`, currently the recommended preset). Automerge for
+patch/minor updates on green CI is planned configuration tuning and is not
+live yet; major and Quarkus updates stay manual.

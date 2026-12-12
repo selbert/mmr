@@ -5,6 +5,7 @@ import io.einvoice.platform.documents.entity.CanonicalInvoice;
 import io.einvoice.platform.documents.entity.CanonicalOrder;
 import io.einvoice.platform.documents.entity.InvoiceTypeCode;
 import io.einvoice.platform.documents.entity.Party;
+import io.einvoice.platform.documents.entity.PaymentMeans;
 import io.einvoice.platform.conversion.entity.ConversionDiagnostic;
 import io.einvoice.platform.formats.entity.FormatCapability;
 import io.einvoice.platform.formats.entity.FormatDescriptor;
@@ -62,6 +63,21 @@ public class CapabilityLossAnalyzer {
             warnings.add(loss("LOSS_CREDIT_NOTE_TYPE", "typeCode", target,
                     "is a payment/invoice format that cannot distinguish a Credit Note (381)."));
         }
+        if (invoice.paymentMeans() != null
+                && invoice.paymentMeans().paymentMeansCode() != null
+                && !invoice.paymentMeans().paymentMeansCode().isBlank()
+                && !PaymentMeans.CODE_CREDIT_TRANSFER.equals(invoice.paymentMeans().paymentMeansCode().trim())
+                && !target.supports(FormatCapability.PAYMENT_MEANS_CODE)) {
+            // Only UBL/CII carry the UNCL 4461 payment-means code; the other
+            // codecs hardcode 30 (credit transfer) on parse, so e.g. a SEPA
+            // code 58 would be silently downgraded without this warning.
+            warnings.add(ConversionDiagnostic.warning("LOSS_PAYMENT_MEANS_CODE", "paymentMeans.paymentMeansCode",
+                    target.displayName() + " does not carry a payment-means code; code "
+                            + invoice.paymentMeans().paymentMeansCode().trim()
+                            + " will be downgraded to " + PaymentMeans.CODE_CREDIT_TRANSFER + " (credit transfer)."));
+        }
+        // Seller electronic-address loss is covered by analyzeParty below
+        // (all parties), so main's seller-only check is not repeated here.
 
         // References: each populated reference the target cannot carry warns by name.
         if (present(invoice.orderReference()) && !target.supports(FormatCapability.ORDER_REFERENCE)) {

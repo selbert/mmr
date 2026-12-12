@@ -156,6 +156,9 @@ public class Yellowbill3Codec implements FormatCodec {
                 String bic = XmlHelper.text(paymentSrc, "BIC");
                 String refNo = XmlHelper.text(paymentSrc, "ReferenceNumber");
                 String refType = XmlHelper.text(paymentSrc, "ReferenceType");
+                if (refType == null && refNo != null) {
+                    refType = SwissQrReferenceUtils.inferReferenceType(refNo);
+                }
                 if (iban != null || refNo != null) {
                     BankAccount bank = iban != null ? new BankAccount(iban, bic, null, null) : null;
                     builder.paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER, refNo, refType, bank, null));
