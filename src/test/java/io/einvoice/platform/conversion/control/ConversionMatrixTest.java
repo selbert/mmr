@@ -146,6 +146,21 @@ class ConversionMatrixTest {
 
                 assertExtendedFieldsSurvive(sourceFormat, targetFormat, sourceCanonical, roundTripped,
                         result.diagnostics());
+
+                // verified=true must never coexist with LOSS_* warnings or
+                // post-conversion mismatches: lossy conversions (e.g. any
+                // QR-bill target) are explicitly not fully verified.
+                boolean lossy = result.diagnostics().stream()
+                        .anyMatch(d -> d.code().startsWith("LOSS_"));
+                boolean mismatch = result.diagnostics().stream()
+                        .anyMatch(d -> d.code().startsWith("POST_CONVERSION_"));
+                assertEquals(!lossy && !mismatch, result.verified(),
+                        "verified semantics mismatch for " + sourceFormat + " -> " + targetFormat
+                                + ": " + result.diagnostics());
+                if (targetFormat == FormatId.SWISS_QR_BILL && sourceFormat != FormatId.SWISS_QR_BILL) {
+                    assertFalse(result.verified(),
+                            "Lossy QR-bill conversion must not claim full verification");
+                }
             }
         }
     }
@@ -330,6 +345,11 @@ class ConversionMatrixTest {
         assertTrue(result.diagnostics().stream().anyMatch(d ->
                 d.severity() == DiagnosticSeverity.WARNING && "LOSS_TAX_BREAKDOWN".equals(d.code())),
                 "Expected LOSS_TAX_BREAKDOWN warning when converting UBL to Swiss QR-bill");
+
+        assertFalse(result.verified(), "Lossy UBL -> QR-bill conversion must not be fully verified");
+        assertTrue(result.diagnostics().stream().anyMatch(d ->
+                "POST_CONVERSION_LOSSY_CONVERSION".equals(d.code())),
+                "Expected POST_CONVERSION_LOSSY_CONVERSION diagnostic");
 
         String qrText = new String(result.outputContent());
         assertTrue(qrText.contains("//S1/10/INV-2026-1001"), "Swico S1 should carry invoice number");

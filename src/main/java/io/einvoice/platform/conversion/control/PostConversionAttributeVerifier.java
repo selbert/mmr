@@ -7,7 +7,10 @@ import io.einvoice.platform.documents.entity.LineItem;
 import io.einvoice.platform.documents.entity.MonetaryTotals;
 import io.einvoice.platform.documents.entity.OrderLineItem;
 import io.einvoice.platform.documents.entity.Party;
+import io.einvoice.platform.documents.entity.PaymentMeans;
+import io.einvoice.platform.documents.entity.PaymentTerms;
 import io.einvoice.platform.conversion.entity.ConversionDiagnostic;
+import io.einvoice.platform.conversion.entity.DiagnosticSeverity;
 import io.einvoice.platform.formats.entity.FormatCapability;
 import io.einvoice.platform.formats.entity.FormatCodec;
 import io.einvoice.platform.formats.entity.FormatDescriptor;
@@ -15,9 +18,11 @@ import io.einvoice.platform.conversion.entity.ParseResult;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import java.util.function.Function;
 
 /**
@@ -25,9 +30,20 @@ import java.util.function.Function;
  * business attributes survived, according to the target format's capabilities.
  *
  * <p>{@code verified=true} requires the output to actually re-parse into a document of the
- * same type with every checked attribute matching. Output that re-parses to nothing, or to
- * the wrong document type, is reported as not verified instead of silently passing because
- * there was nothing to compare (previously the case for orders and null documents).</p>
+ * same type with every checked attribute matching, no ERROR diagnostics on re-parse, and no
+ * {@code LOSS_*} warnings anywhere in the conversion: a lossy conversion is never reported
+ * as fully verified, it is {@code verified=false} with a
+ * {@code POST_CONVERSION_LOSSY_CONVERSION} diagnostic naming the loss codes. Output that
+ * re-parses to nothing, or to the wrong document type, is reported as not verified instead
+ * of silently passing because there was nothing to compare (previously the case for orders
+ * and null documents).</p>
+ *
+ * <p>Checked attributes include the payment fields (IBAN, payment reference and its type,
+ * payment-means code) and dates/payment terms (issue date, due date, terms due date, net
+ * days, discount percent/days) whenever the source carries them and the target format
+ * declares the corresponding capability ({@code BANK_ACCOUNT}/{@code QR_REFERENCE},
+ * {@code PAYMENT_TERMS}). Free-text payment-terms description is not compared: several
+ * formats legitimately rewrite it (e.g. Swiss QR-bill Swico terms).</p>
  */
 @ApplicationScoped
 public class PostConversionAttributeVerifier {
@@ -42,6 +58,17 @@ public class PostConversionAttributeVerifier {
     }
 
     public VerificationOutcome verify(BusinessDocument source, byte[] serializedBytes, FormatCodec targetCodec) {
+        return verify(source, serializedBytes, targetCodec, List.of());
+    }
+
+    /**
+     * @param conversionDiagnostics diagnostics already emitted by parsing, loss analysis and
+     *                              serialization; any {@code LOSS_*} warning among them makes
+     *                              the outcome not verified (partial fidelity, explicitly
+     *                              reported instead of claimed as full verification)
+     */
+    public VerificationOutcome verify(BusinessDocument source, byte[] serializedBytes, FormatCodec targetCodec,
+                                      List<ConversionDiagnostic> conversionDiagnostics) {
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
         if (source == null) {
             diagnostics.add(ConversionDiagnostic.warning("POST_CONVERSION_NO_SOURCE", "$",
@@ -68,6 +95,13 @@ public class PostConversionAttributeVerifier {
                             + " instead of the source document type " + source.documentType() + "."));
             return new VerificationOutcome(false, diagnostics);
         }
+        if (reparsed.diagnostics() != null) {
+            reparsed.diagnostics().stream()
+                    .filter(diag -> diag.severity() == DiagnosticSeverity.ERROR)
+                    .forEach(diag -> diagnostics.add(ConversionDiagnostic.warning(
+                            "POST_CONVERSION_REPARSE_ERROR", diag.fieldPath(),
+                            "Re-parsing the converted output reported [" + diag.code() + "]: " + diag.message())));
+        }
         FormatDescriptor target = targetCodec.descriptor();
         if (source instanceof CanonicalInvoice src && output instanceof CanonicalInvoice out) {
             verifyInvoice(src, out, target, diagnostics);
@@ -79,6 +113,18 @@ public class PostConversionAttributeVerifier {
                             + " instead of " + source.getClass().getSimpleName() + "."));
             return new VerificationOutcome(false, diagnostics);
         }
+        if (conversionDiagnostics != null) {
+            String lossCodes = conversionDiagnostics.stream()
+                    .filter(diag -> diag.code() != null && diag.code().startsWith("LOSS_"))
+                    .map(ConversionDiagnostic::code)
+                    .distinct()
+                    .collect(Collectors.joining(", "));
+            if (!lossCodes.isEmpty()) {
+                diagnostics.add(ConversionDiagnostic.warning("POST_CONVERSION_LOSSY_CONVERSION", "$",
+                        "Conversion is lossy (" + lossCodes + "), so the output is not fully verified "
+                                + "even where the checked attributes match."));
+            }
+        }
         return new VerificationOutcome(diagnostics.isEmpty(), diagnostics);
     }
 
@@ -86,6 +132,14 @@ public class PostConversionAttributeVerifier {
                                FormatDescriptor target, List<ConversionDiagnostic> d) {
         verifyCommon(src.documentNumber(), out.documentNumber(), src.currencyCode(), out.currencyCode(),
                 src.seller(), out.seller(), src.buyer(), out.buyer(), d);
+        verifyDate(src.issueDate(), out.issueDate(), "issueDate", d);
+        verifyDate(src.dueDate(), out.dueDate(), "dueDate", d);
+        if (target.supports(FormatCapability.BANK_ACCOUNT) || target.supports(FormatCapability.QR_REFERENCE)) {
+            verifyPaymentMeans(src.paymentMeans(), out.paymentMeans(), d);
+        }
+        if (target.supports(FormatCapability.PAYMENT_TERMS)) {
+            verifyPaymentTerms(src.paymentTerms(), out.paymentTerms(), d);
+        }
         if (target.supports(FormatCapability.BUYER_REFERENCE)) {
             verifyReference(src.buyerReference(), out.buyerReference(), "buyerReference", d);
         }
@@ -112,6 +166,7 @@ public class PostConversionAttributeVerifier {
                              FormatDescriptor target, List<ConversionDiagnostic> d) {
         verifyCommon(src.documentNumber(), out.documentNumber(), src.currencyCode(), out.currencyCode(),
                 src.seller(), out.seller(), src.buyer(), out.buyer(), d);
+        verifyDate(src.issueDate(), out.issueDate(), "issueDate", d);
         if (target.supports(FormatCapability.BUYER_REFERENCE)) {
             verifyReference(src.buyerReference(), out.buyerReference(), "buyerReference", d);
         }
@@ -141,6 +196,51 @@ public class PostConversionAttributeVerifier {
     private void verifyPartyName(Party src, Party out, String path, List<ConversionDiagnostic> d) {
         if (src != null && nonBlank(src.name()) && (out == null || !src.name().equals(out.name()))) {
             d.add(mismatch(path, "Converted " + path + " does not match source '" + src.name() + "'."));
+        }
+    }
+
+    private void verifyDate(LocalDate src, LocalDate out, String path, List<ConversionDiagnostic> d) {
+        if (src != null && !src.equals(out)) {
+            d.add(mismatch(path, "Converted " + path + " (" + out + ") differs from source (" + src + ")."));
+        }
+    }
+
+    private void verifyPaymentMeans(PaymentMeans src, PaymentMeans out, List<ConversionDiagnostic> d) {
+        if (src == null) {
+            return;
+        }
+        String srcIban = src.bankAccount() != null ? src.bankAccount().normalizedIban() : null;
+        if (nonBlank(srcIban)) {
+            String outIban = out != null && out.bankAccount() != null
+                    ? out.bankAccount().normalizedIban() : null;
+            if (!srcIban.equals(outIban)) {
+                d.add(mismatch("paymentMeans.bankAccount.iban",
+                        "Converted IBAN '" + outIban + "' does not match source '" + srcIban + "'."));
+            }
+        }
+        verifyReference(src.paymentReference(), out != null ? out.paymentReference() : null,
+                "paymentMeans.paymentReference", d);
+        verifyReference(src.referenceType(), out != null ? out.referenceType() : null,
+                "paymentMeans.referenceType", d);
+        verifyReference(src.paymentMeansCode(), out != null ? out.paymentMeansCode() : null,
+                "paymentMeans.paymentMeansCode", d);
+    }
+
+    private void verifyPaymentTerms(PaymentTerms src, PaymentTerms out, List<ConversionDiagnostic> d) {
+        if (src == null) {
+            return;
+        }
+        verifyDate(src.dueDate(), out != null ? out.dueDate() : null, "paymentTerms.dueDate", d);
+        if (src.netDays() != null && !src.netDays().equals(out != null ? out.netDays() : null)) {
+            d.add(mismatch("paymentTerms.netDays", "Converted paymentTerms.netDays ("
+                    + (out != null ? out.netDays() : null) + ") differs from source (" + src.netDays() + ")."));
+        }
+        verifyValue(src.discountPercent(), out != null ? out.discountPercent() : null,
+                AMOUNT_TOLERANCE, "paymentTerms.discountPercent", d);
+        if (src.discountDays() != null && !src.discountDays().equals(out != null ? out.discountDays() : null)) {
+            d.add(mismatch("paymentTerms.discountDays", "Converted paymentTerms.discountDays ("
+                    + (out != null ? out.discountDays() : null) + ") differs from source ("
+                    + src.discountDays() + ")."));
         }
     }
 

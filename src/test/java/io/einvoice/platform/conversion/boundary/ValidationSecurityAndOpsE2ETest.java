@@ -85,7 +85,8 @@ class ValidationSecurityAndOpsE2ETest {
         // verified=false is correct here, not a regression: the fixture declares a tax total of
         // 50.00 while its only tax subtotal is 10.00, and serialization writes the breakdown sum
         // (BR-CO-14), so post-conversion verification rightly reports the tax-total mismatch
-        // instead of claiming the broken attributes were preserved.
+        // (POST_CONVERSION_ATTRIBUTE_MISMATCH) instead of claiming the broken attributes were
+        // preserved; a lossy conversion must not claim full verification.
         String invalidXml = new String(invalidUbl, java.nio.charset.StandardCharsets.UTF_8);
         given()
                 .contentType(ContentType.JSON)
