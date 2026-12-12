@@ -139,6 +139,164 @@ app.xml.max-elements=100000
 app.xml.max-text-length=100000
 ```
 
+## Strict Validation (Default) and Best-Effort Conversion
+
+Conversion is **strict by default**. Before anything is serialized, the
+parsed document is checked by the attribute validators (EN 16931 arithmetic,
+IBAN Mod-97, QRR Mod-10 recursive, ISO 11649 SCOR, required fields, and
+similar business rules). If parsing or validation produces any diagnostic
+with severity `ERROR`, the conversion is rejected and no output document is
+returned:
+
+```http
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+
+{
+  "status": 422,
+  "errorCode": "VALIDATION_FAILED",
+  "message": "Document failed strict validation with 2 error(s): ...",
+  "diagnostics": [
+    {
+      "severity": "ERROR",
+      "code": "INVALID_IBAN_CHECKSUM",
+      "fieldPath": "paymentMeans.bankAccount.iban",
+      "message": "..."
+    }
+  ]
+}
+```
+
+The `message` summarizes at most the first three errors; the `diagnostics`
+array carries the full parse + validation diagnostic list. Branch on
+`errorCode` and on the diagnostic `code` values, not on message text.
+Diagnostics with severity `WARNING` or `INFO` (for example
+`MISSING_NUMERIC_VALUE` or a `LOSS_*` capability warning) never block a
+conversion by themselves. Typical blocking `ERROR` diagnostic codes include
+`INVALID_IBAN_CHECKSUM`, `INVALID_QRR_CHECKSUM`, `INVALID_SCOR_CHECKSUM`,
+`LINE_TOTAL_MISMATCH`, `TAX_CALCULATION_MISMATCH`,
+`PAYABLE_AMOUNT_MISMATCH`, `NEGATIVE_PAYABLE_AMOUNT`,
+`MISSING_INVOICE_NUMBER`, and `EMPTY_INVOICE_LINES`; this list is
+illustrative, not exhaustive.
+
+To inspect a document without converting it, use `POST
+/api/v1/documents/validate` (or `/parse`): both return `valid` (`true` only
+when there are no `ERROR` diagnostics), `errorCount`, `warningCount`, the
+full `diagnostics` list, and the canonical document, without applying the
+conversion gate.
+
+### Opting into best-effort conversion
+
+Best-effort conversion is an explicit, per-request opt-in:
+`failOnValidationError=false`. Omitting the option (or sending JSON/form
+`null`) keeps the strict default `true` on every conversion endpoint:
+
+| Endpoint | How to set it |
+| --- | --- |
+| `POST /api/v1/documents/convert` | Query parameter `?failOnValidationError=false` |
+| `POST /api/v1/documents/convert/detailed` | JSON field `"failOnValidationError": false` |
+| `POST /api/v1/documents/convert/upload` | Multipart form field `failOnValidationError=false` |
+
+With `failOnValidationError=false` the strict gate is skipped and conversion
+is attempted despite `ERROR` diagnostics. Those diagnostics are **not**
+discarded: the detailed and upload responses keep them in `diagnostics`, and
+the raw `/convert` response reports them in the `X-Conversion-Errors-Count`
+and `X-Conversion-Diagnostic-Codes` headers (see below). Callers using
+best-effort mode must inspect the diagnostics themselves — a `200` response
+in this mode does not mean the source document was valid.
+
+Best-effort only bypasses the validation gate. It does not make an
+unparseable, unrecognized, or unsupported document convertible, and
+serialization still fails closed where a target format cannot represent the
+document safely — for example a Swiss QR-bill is still rejected with a
+`SWISS_QR_*` `422` when the IBAN or payment reference is missing or invalid,
+rather than inventing one. There is no server-side switch to disable
+best-effort mode: anyone who can reach the API can set
+`failOnValidationError=false`, which is one more reason to deploy behind the
+authenticated gateway described under [Security](#security).
+
+```bash
+# Strict (default): 422 VALIDATION_FAILED if validation reports ERRORs
+curl -i -X POST "http://localhost:8080/api/v1/documents/convert?targetFormat=UBL_21" \
+  --data-binary @invoice.xml
+
+# Best-effort (explicit opt-in): converts despite ERRORs, diagnostics retained
+curl -i -X POST "http://localhost:8080/api/v1/documents/convert?targetFormat=UBL_21&failOnValidationError=false" \
+  --data-binary @invoice.xml
+```
+
+### HTTP 422 error codes
+
+All errors use the same JSON shape (`status`, `errorCode`, `message`,
+`diagnostics`). The main `422` codes clients should handle are:
+
+| `errorCode` | Meaning |
+| --- | --- |
+| `VALIDATION_FAILED` | Strict gate: parse or attribute validation reported `ERROR` diagnostics (see `diagnostics` for the individual codes). Only bypassed by `failOnValidationError=false`. |
+| `PARSE_ERROR` | The input could not be parsed as the detected/explicit source format. |
+| `UNRECOGNIZED_FORMAT` / `AMBIGUOUS_FORMAT` | Format auto-detection found no candidate, or no clear winner. Retry with an explicit `sourceFormat`. |
+| `XML_LIMIT_EXCEEDED` / `XML_DOCTYPE_NOT_ALLOWED` | XML structural limits (depth/elements/text) exceeded, or a `DOCTYPE` was present. See [Payload Limit](#payload-limit). |
+| `EDIFACT_MULTIPLE_MESSAGES` | The UN/EDIFACT interchange contains more than one message/document; submit one document per request. |
+| `SWISS_QR_MISSING_IBAN`, `SWISS_QR_INVALID_IBAN`, `SWISS_QR_UNSUPPORTED_IBAN_COUNTRY`, `SWISS_QR_MISSING_CREDITOR`, `SWISS_QR_INVALID_QRR`, `SWISS_QR_INVALID_REFERENCE`, `SWISS_QR_UNSUPPORTED_CURRENCY`, `SWISS_QR_CREDIT_NOTE_UNSUPPORTED`, `SWISS_QR_NEGATIVE_AMOUNT`, `SWISS_QR_ZERO_AMOUNT` | The document cannot be represented as a Swiss QR-bill; serialization fails closed instead of inventing payment data. These also apply in best-effort mode. |
+
+Other failures use their own status codes, for example `400`
+(`MISSING_TARGET_FORMAT`, `EMPTY_PAYLOAD`,
+`TARGET_UNSUPPORTED_DOCUMENT_TYPE` for invoice↔order conversions) and `413
+PAYLOAD_TOO_LARGE`.
+
+### Response headers on raw `/convert`
+
+The raw conversion endpoint returns the converted document as the body, so
+the outcome metadata travels in headers:
+
+| Header | Value |
+| --- | --- |
+| `X-Source-Format` / `X-Target-Format` | Format IDs actually used, after auto-detection |
+| `X-Document-Type` | `INVOICE` or `ORDER` |
+| `X-Detection-Confidence` | Detection confidence, formatted with two decimals (e.g. `0.99`) |
+| `X-Conversion-Verified` | `true` or `false` — see [What `verified` means](#what-verified-means) |
+| `X-Conversion-Warnings-Count` | Number of `WARNING` diagnostics |
+| `X-Conversion-Errors-Count` | Number of `ERROR` diagnostics (non-zero only in best-effort mode, since strict mode rejects with `422`) |
+| `X-Conversion-Diagnostic-Codes` | Distinct diagnostic codes, comma-separated, truncated to 1024 characters; empty when there are no diagnostics |
+| `Content-Disposition` | Suggested download file name |
+
+The detailed and upload endpoints return the same information in JSON
+instead: `verified`, `warningCount`, and the full `diagnostics` list (count
+the `ERROR` entries yourself; there is no separate `errorCount` field in
+that response).
+
+### What `verified` means
+
+After serialization, the output is re-parsed with the target codec and the
+checked core attributes (document number, currency, seller/buyer names, dates, totals,
+line items, and — where the target format declares the capability — payment
+means/reference and payment terms) are compared with the source document.
+`verified=true` requires all of the following:
+
+- the output re-parses into a document of the same type,
+- every checked attribute matches (amounts within a 0.01 tolerance,
+  quantities within 0.001),
+- re-parsing reports no `ERROR` diagnostics, and
+- no `LOSS_*` diagnostic was emitted anywhere in the conversion — a lossy
+  conversion is reported as `verified=false` with a
+  `POST_CONVERSION_LOSSY_CONVERSION` diagnostic naming the loss codes, even
+  when the checked attributes match.
+
+`verified=false` is not an HTTP error: the response is still `200` with the
+converted document, and the `diagnostics` (or
+`X-Conversion-Diagnostic-Codes` on raw `/convert`) explain what could not be
+confirmed, for example `POST_CONVERSION_REPARSE_FAILED` or an attribute
+mismatch. Conversely, `verified=true` can still come with `WARNING`
+diagnostics that are not `LOSS_*` (for example `MISSING_VALUE_DEFAULTED`
+when a target format forced a default for a missing numeric value), so check
+`warningCount` / `X-Conversion-Warnings-Count` as well.
+
+`verified` is a post-conversion fidelity check on the checked attributes
+only. It is not a schema validation of the output document, and it is not a
+statement that the source document was valid: in best-effort mode, always
+check the `ERROR` diagnostics (or `X-Conversion-Errors-Count`) separately
+instead of relying on `verified` alone.
+
 ## REST API Quick Examples
 
 ```bash
