@@ -26,10 +26,10 @@ class ConversionResourceTest {
                 .when().get("/api/v1/documents/formats")
                 .then()
                 .statusCode(200)
-                .body("size()", is(7))
+                .body("size()", is(8))
                 .body("id", hasItems(
                         "UBL_21", "ZUGFERD_CII", "YELLOWBILL_2", "YELLOWBILL_3",
-                        "SAP_IDOC_INVOIC", "UNEDIFACT_INVOIC", "SWISS_QR_BILL"
+                        "SAP_IDOC_INVOIC", "UNEDIFACT_INVOIC", "SWISS_QR_BILL", "UBL_ORDER"
                 ));
     }
 
