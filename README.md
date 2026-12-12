@@ -19,10 +19,21 @@ A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming 
 
 ## Architecture
 
-- **Canonical Model (`io.einvoice.platform.model`)**: Sealed `BusinessDocument` hierarchy permitting `CanonicalInvoice` and `CanonicalOrder`, sharing common `Party`, `PostalAddress`, `TaxSubtotal`, `AllowanceCharge`, `MonetaryTotals`, `PaymentMeans`, and `PaymentTerms` records.
-- **CDI Plugin SPI (`io.einvoice.platform.spi`)**: Every format implements `FormatCodec` as an `@ApplicationScoped` CDI bean and is auto-discovered by `FormatRegistry`.
-- **Conversion Pipeline (`io.einvoice.platform.engine`)**:
-  1. `FormatDetectionService` — confidence-scored content inspection across all registered codecs
+The code follows the **Boundary-Control-Entity (BCE)** schema: the unit of
+organization is the business component, named after a domain concept, with
+packages `io.einvoice.platform.[component].[boundary|control|entity]` and
+dependencies pointing downward only (boundary → control → entity).
+
+| Component | Kind | Responsibility |
+| --- | --- | --- |
+| `conversion` | business component | The only entry point from outside: REST boundary (`ConversionResource`, request/response types, exception mappers), conversion pipeline control (engine, format detection, registry, capability-loss analysis, post-conversion verification), and conversion entities (results, diagnostics). |
+| `documents` | realization package, entity only | The canonical hub model: sealed `BusinessDocument` hierarchy permitting `CanonicalInvoice` and `CanonicalOrder`, sharing `Party`, `PostalAddress`, `TaxSubtotal`, `AllowanceCharge`, `MonetaryTotals`, `PaymentMeans`, and `PaymentTerms` records. Depends on nothing else. |
+| `formats` | realization package | Wire-format knowledge: entity contracts (`FormatCodec`, `FormatId`, `FormatDescriptor`, `FormatCapability`, `DocumentValidator`) and one codec per format in control, auto-discovered via CDI by `FormatRegistry`. |
+| `validation` | realization package, control only | Business-rule validation of canonical documents (`InvoiceValidator`, `OrderValidator`): EN 16931 math, IBAN Mod-97, QRR Mod-10 recursive, and ISO 11649 SCOR checks. |
+
+Conversion pipeline (in `conversion.control`):
+
+  1. `FormatDetector` — confidence-scored content inspection across all registered codecs
   2. `FormatCodec.parse(...)` — transforms raw wire format into the canonical model
   3. `DocumentValidator` (`InvoiceValidator`, `OrderValidator`) — EN 16931 math, IBAN Mod-97, QRR Mod-10 recursive, and ISO 11649 SCOR checks
   4. `CapabilityLossAnalyzer` — compares populated source fields against target format capabilities and emits structured `WARNING`/`INFO` diagnostics
@@ -35,9 +46,9 @@ Orders are no longer just an extension point: `UBL_ORDER` (OASIS UBL 2.1 Order, 
 
 ### Extending to More Formats
 
-1. `CanonicalOrder`, `OrderLineItem`, `DocumentType.ORDER`, and `OrderValidator` are already part of the core engine.
-2. To add another Order format (e.g. SAP IDoc `ORDERS05`, UN/EDIFACT `ORDERS`, openTRANS), create a new `@ApplicationScoped` class implementing `FormatCodec` with `DocumentType.ORDER` in its `FormatDescriptor`. Use a separate `FormatId` (like `UBL_ORDER`) rather than extending an invoice codec, so an Order document is never detected as an Invoice.
-3. No changes to `FormatRegistry`, `FormatDetectionService`, `ConversionEngine`, or `ConversionResource` are required.
+1. `CanonicalOrder`, `OrderLineItem`, `DocumentType.ORDER`, and `OrderValidator` are already part of the core.
+2. To add another Order format (e.g. SAP IDoc `ORDERS05`, UN/EDIFACT `ORDERS`, openTRANS), create a new `@ApplicationScoped` codec in `formats.control` implementing `FormatCodec` with `DocumentType.ORDER` in its `FormatDescriptor`. Use a separate `FormatId` (like `UBL_ORDER`) rather than extending an invoice codec, so an Order document is never detected as an Invoice.
+3. No changes to `FormatRegistry`, `FormatDetector`, `ConversionEngine`, or `ConversionResource` are required.
 
 ## Running Locally
 

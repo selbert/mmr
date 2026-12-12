@@ -17,13 +17,26 @@ CI (`.github/workflows/ci.yaml`) runs the same `verify` on every push and pull
 request to `main`, and builds the JVM and native Docker images on `main` and
 version tags.
 
+## Architecture (BCE)
+
+The code follows Boundary-Control-Entity: components named after domain
+concepts under `io.einvoice.platform`, each with `boundary`, `control`
+and/or `entity` packages as needed, dependencies downward only
+(boundary → control → entity). `conversion` is the business component with
+the REST boundary; `documents` (canonical model, entity only), `formats`
+(codec contracts and codecs) and `validation` (validators) are realization
+packages without a boundary. No generic technical package names (`api`,
+`model`, `dto`, `spi`, `engine`, …). See `AGENTS.md` and each component's
+`package-info.java`.
+
 ## Adding a format
 
-1. Create a new `@ApplicationScoped` class implementing `FormatCodec` in
-   `src/main/java/io/einvoice/platform/format/…`, with a `FormatDescriptor`
-   declaring its `FormatId`, aliases, supported document types and capabilities.
-   No changes to `FormatRegistry`, `FormatDetectionService`, `ConversionEngine`
-   or `ConversionResource` are required — codecs are auto-discovered via CDI.
+1. Create a new `@ApplicationScoped` codec implementing `FormatCodec` in
+   `src/main/java/io/einvoice/platform/formats/control/`, with a
+   `FormatDescriptor` declaring its `FormatId`, aliases, supported document
+   types and capabilities. No changes to `FormatRegistry`, `FormatDetector`,
+   `ConversionEngine` or `ConversionResource` are required — codecs are
+   auto-discovered via CDI.
 2. Add a sample under `src/test/resources/samples/` and cover the new format in
    the conversion matrix tests.
 3. Never invent payment data: if a target format needs an IBAN, a QR reference
