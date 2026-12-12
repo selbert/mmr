@@ -188,20 +188,8 @@ public class ZugferdCiiCodec implements FormatCodec {
 
                 int allowanceIdx = 0;
                 for (Element acEl : XmlHelper.children(set, "SpecifiedTradeAllowanceCharge")) {
-                    boolean charge = Boolean.parseBoolean(CodecUtils.nonBlankOrDefault(
-                            XmlHelper.text(acEl, "ChargeIndicator", "Indicator"), "false"));
-                    Element catTax = XmlHelper.firstChild(acEl, "CategoryTradeTax");
-                    builder.addAllowanceCharge(new AllowanceCharge(
-                            charge,
-                            XmlHelper.text(acEl, "Reason"),
-                            XmlHelper.text(acEl, "ReasonCode"),
-                            CodecUtils.parseDecimal(XmlHelper.text(acEl, "ActualAmount")),
-                            CodecUtils.parseDecimal(XmlHelper.text(acEl, "BasisAmount")),
-                            CodecUtils.parseDecimal(XmlHelper.text(acEl, "CalculationPercent")),
-                            CodecUtils.parseTaxCategory(XmlHelper.text(catTax, "CategoryCode"), diagnostics,
-                                    "allowancesCharges[" + allowanceIdx++ + "].taxCategory"),
-                            CodecUtils.parseDecimal(XmlHelper.text(catTax, "RateApplicablePercent"))
-                    ));
+                    builder.addAllowanceCharge(parseAllowanceCharge(acEl, diagnostics,
+                            "allowancesCharges[" + allowanceIdx++ + "].taxCategory"));
                 }
 
                 Element ptEl = XmlHelper.firstChild(set, "SpecifiedTradePaymentTerms");
@@ -240,7 +228,6 @@ public class ZugferdCiiCodec implements FormatCodec {
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
         CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "EUR");
-        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "ZUGFeRD/CII");
         Document doc = XmlHelper.newDocument();
 
         Element root = doc.createElementNS(NS_RSM, "rsm:CrossIndustryInvoice");
@@ -323,6 +310,9 @@ public class ZugferdCiiCodec implements FormatCodec {
             if (item.taxRatePercent() != null) {
                 XmlHelper.appendNS(doc, lineTax, NS_RAM, "ram:RateApplicablePercent", CodecUtils.formatRate(item.taxRatePercent()));
             }
+            for (AllowanceCharge ac : item.allowancesCharges()) {
+                writeAllowanceCharge(doc, lineSet, ac);
+            }
             Element lineSum = XmlHelper.appendEmptyNS(doc, lineSet, NS_RAM, "ram:SpecifiedTradeSettlementLineMonetarySummation");
             XmlHelper.appendNS(doc, lineSum, NS_RAM, "ram:LineTotalAmount", CodecUtils.formatAmount(item.lineExtensionAmount()));
         }
@@ -399,28 +389,7 @@ public class ZugferdCiiCodec implements FormatCodec {
         }
 
         for (AllowanceCharge ac : invoice.allowancesCharges()) {
-            Element acEl = XmlHelper.appendEmptyNS(doc, set, NS_RAM, "ram:SpecifiedTradeAllowanceCharge");
-            Element ind = XmlHelper.appendEmptyNS(doc, acEl, NS_RAM, "ram:ChargeIndicator");
-            XmlHelper.appendNS(doc, ind, NS_UDT, "udt:Indicator", String.valueOf(ac.chargeIndicator()));
-            if (ac.multiplierPercent() != null) {
-                XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:CalculationPercent", CodecUtils.formatRate(ac.multiplierPercent()));
-            }
-            if (ac.baseAmount() != null) {
-                XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:BasisAmount", CodecUtils.formatAmount(ac.baseAmount()));
-            }
-            if (ac.amount() != null) {
-                XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:ActualAmount", CodecUtils.formatAmount(ac.amount()));
-            }
-            XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:ReasonCode", ac.reasonCode());
-            XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:Reason", ac.reason());
-            if (ac.taxCategory() != null) {
-                Element ct = XmlHelper.appendEmptyNS(doc, acEl, NS_RAM, "ram:CategoryTradeTax");
-                XmlHelper.appendNS(doc, ct, NS_RAM, "ram:TypeCode", "VAT");
-                XmlHelper.appendNS(doc, ct, NS_RAM, "ram:CategoryCode", ac.taxCategory().code());
-                if (ac.taxRatePercent() != null) {
-                    XmlHelper.appendNS(doc, ct, NS_RAM, "ram:RateApplicablePercent", CodecUtils.formatRate(ac.taxRatePercent()));
-                }
-            }
+            writeAllowanceCharge(doc, set, ac);
         }
 
         LocalDate dueDate = invoice.dueDate() != null ? invoice.dueDate()
@@ -466,6 +435,49 @@ public class ZugferdCiiCodec implements FormatCodec {
         XmlHelper.appendNS(doc, sum, NS_RAM, "ram:DuePayableAmount", CodecUtils.formatAmount(payable));
 
         return new SerializeResult(XmlHelper.toPrettyXmlBytes(doc), "application/xml", "xml", diagnostics);
+    }
+
+    private AllowanceCharge parseAllowanceCharge(Element acEl, List<ConversionDiagnostic> diagnostics,
+                                                 String taxCategoryFieldPath) {
+        boolean charge = Boolean.parseBoolean(CodecUtils.nonBlankOrDefault(
+                XmlHelper.text(acEl, "ChargeIndicator", "Indicator"), "false"));
+        Element catTax = XmlHelper.firstChild(acEl, "CategoryTradeTax");
+        return new AllowanceCharge(
+                charge,
+                XmlHelper.text(acEl, "Reason"),
+                XmlHelper.text(acEl, "ReasonCode"),
+                CodecUtils.parseDecimal(XmlHelper.text(acEl, "ActualAmount")),
+                CodecUtils.parseDecimal(XmlHelper.text(acEl, "BasisAmount")),
+                CodecUtils.parseDecimal(XmlHelper.text(acEl, "CalculationPercent")),
+                CodecUtils.parseTaxCategory(XmlHelper.text(catTax, "CategoryCode"), diagnostics,
+                        taxCategoryFieldPath),
+                CodecUtils.parseDecimal(XmlHelper.text(catTax, "RateApplicablePercent"))
+        );
+    }
+
+    private void writeAllowanceCharge(Document doc, Element parent, AllowanceCharge ac) {
+        Element acEl = XmlHelper.appendEmptyNS(doc, parent, NS_RAM, "ram:SpecifiedTradeAllowanceCharge");
+        Element ind = XmlHelper.appendEmptyNS(doc, acEl, NS_RAM, "ram:ChargeIndicator");
+        XmlHelper.appendNS(doc, ind, NS_UDT, "udt:Indicator", String.valueOf(ac.chargeIndicator()));
+        if (ac.multiplierPercent() != null) {
+            XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:CalculationPercent", CodecUtils.formatRate(ac.multiplierPercent()));
+        }
+        if (ac.baseAmount() != null) {
+            XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:BasisAmount", CodecUtils.formatAmount(ac.baseAmount()));
+        }
+        if (ac.amount() != null) {
+            XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:ActualAmount", CodecUtils.formatAmount(ac.amount()));
+        }
+        XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:ReasonCode", ac.reasonCode());
+        XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:Reason", ac.reason());
+        if (ac.taxCategory() != null) {
+            Element ct = XmlHelper.appendEmptyNS(doc, acEl, NS_RAM, "ram:CategoryTradeTax");
+            XmlHelper.appendNS(doc, ct, NS_RAM, "ram:TypeCode", "VAT");
+            XmlHelper.appendNS(doc, ct, NS_RAM, "ram:CategoryCode", ac.taxCategory().code());
+            if (ac.taxRatePercent() != null) {
+                XmlHelper.appendNS(doc, ct, NS_RAM, "ram:RateApplicablePercent", CodecUtils.formatRate(ac.taxRatePercent()));
+            }
+        }
     }
 
     private Party parseParty(Element el) {
@@ -538,8 +550,16 @@ public class ZugferdCiiCodec implements FormatCodec {
         BigDecimal lineTotal = CodecUtils.parseDecimal(
                 XmlHelper.text(set, "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"));
 
+        List<AllowanceCharge> lineAllowances = new ArrayList<>();
+        int lineAllowanceIdx = 0;
+        for (Element acEl : XmlHelper.children(set, "SpecifiedTradeAllowanceCharge")) {
+            lineAllowances.add(parseAllowanceCharge(acEl, diagnostics,
+                    "lineItems[" + index + "].allowancesCharges[" + lineAllowanceIdx++
+                            + "].taxCategory"));
+        }
+
         return new LineItem(id, name, desc, qty, unitCode, unitPrice, baseQty, lineTotal,
-                sellerId, buyerId, stdId, cat, rate, List.of(), orderLineRef);
+                sellerId, buyerId, stdId, cat, rate, lineAllowances, orderLineRef);
     }
 
     private void writeParty(Document doc, Element parent, String tagName, Party party) {
