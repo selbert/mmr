@@ -10,10 +10,10 @@
   <cbc:OrderTypeCode>220</cbc:OrderTypeCode>
   <cbc:Note>Please deliver to the Zurich warehouse, dock 3</cbc:Note>
   <cbc:DocumentCurrencyCode>CHF</cbc:DocumentCurrencyCode>
-  <cbc:BuyerReference>PROC-77</cbc:BuyerReference>
-  <cac:ContractDocumentReference>
+  <cbc:CustomerReference>PROC-77</cbc:CustomerReference>
+  <cac:Contract>
     <cbc:ID>CTR-2026-118</cbc:ID>
-  </cac:ContractDocumentReference>
+  </cac:Contract>
   <cac:BuyerCustomerParty>
     <cac:Party>
       <cbc:EndpointID schemeID="0088">7601000000099</cbc:EndpointID>
@@ -75,15 +75,15 @@
         </cac:Country>
       </cac:Address>
     </cac:DeliveryLocation>
+    <cac:RequestedDeliveryPeriod>
+      <cbc:StartDate>2026-12-08</cbc:StartDate>
+      <cbc:EndDate>2026-12-10</cbc:EndDate>
+    </cac:RequestedDeliveryPeriod>
     <cac:DeliveryParty>
       <cac:PartyName>
         <cbc:Name>Muster GmbH Warehouse</cbc:Name>
       </cac:PartyName>
     </cac:DeliveryParty>
-    <cac:RequestedDeliveryPeriod>
-      <cbc:StartDate>2026-12-08</cbc:StartDate>
-      <cbc:EndDate>2026-12-10</cbc:EndDate>
-    </cac:RequestedDeliveryPeriod>
   </cac:Delivery>
   <cac:AnticipatedMonetaryTotal>
     <cbc:LineExtensionAmount currencyID="CHF">5900.00</cbc:LineExtensionAmount>
