@@ -62,7 +62,11 @@ public class SapIdocInvoicCodec implements FormatCodec {
                     FormatCapability.BUYER_REFERENCE,
                     FormatCapability.DELIVERY_PARTY,
                     FormatCapability.CREDIT_NOTE,
-                    FormatCapability.NOTES
+                    FormatCapability.NOTES,
+                    FormatCapability.DESPATCH_ADVICE_REFERENCE,
+                    FormatCapability.PARTY_CONTACT,
+                    FormatCapability.PARTY_TAX_REGISTRATION,
+                    FormatCapability.BANK_ACCOUNT_DETAILS
             )
     );
 
