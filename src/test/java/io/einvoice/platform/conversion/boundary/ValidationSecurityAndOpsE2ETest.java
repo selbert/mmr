@@ -365,6 +365,41 @@ class ValidationSecurityAndOpsE2ETest {
                 .body("status", equalTo("UP"));
     }
 
+    @Test
+    void frameworkErrorsKeepTheirStatusInsteadOfBecoming500() {
+        // Unknown path -> 404 NOT_FOUND, structured error body
+        given()
+                .when().get("/api/v1/documents/no-such-resource")
+                .then()
+                .statusCode(404)
+                .body("errorCode", equalTo("NOT_FOUND"));
+
+        // Wrong method on an existing resource -> 405 METHOD_NOT_ALLOWED
+        given()
+                .when().get("/api/v1/documents/convert")
+                .then()
+                .statusCode(405)
+                .body("errorCode", equalTo("METHOD_NOT_ALLOWED"));
+
+        // Unsupported media type on the JSON endpoint -> 415
+        given()
+                .contentType(ContentType.TEXT)
+                .body("not json")
+                .when().post("/api/v1/documents/convert/detailed")
+                .then()
+                .statusCode(415)
+                .body("errorCode", equalTo("UNSUPPORTED_MEDIA_TYPE"));
+
+        // Malformed JSON -> 400, never 500, no parser internals in message
+        given()
+                .contentType(ContentType.JSON)
+                .body("{not-json")
+                .when().post("/api/v1/documents/convert/detailed")
+                .then()
+                .statusCode(400)
+                .body("errorCode", equalTo("INVALID_REQUEST"));
+    }
+
     private byte[] readSample(String path) throws IOException {
         try (InputStream is = getClass().getResourceAsStream(path)) {
             assertNotNull(is, "Missing sample fixture: " + path);

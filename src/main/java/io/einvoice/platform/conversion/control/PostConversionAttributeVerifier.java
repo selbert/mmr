@@ -53,7 +53,7 @@ public class PostConversionAttributeVerifier {
             reparsed = targetCodec.parse(serializedBytes, source.documentType());
         } catch (Exception e) {
             diagnostics.add(ConversionDiagnostic.warning("POST_CONVERSION_REPARSE_FAILED", "$",
-                    "Target output could not be re-parsed for attribute verification: " + e.getMessage()));
+                    "Target output could not be re-parsed for attribute verification."));
             return new VerificationOutcome(false, diagnostics);
         }
         BusinessDocument output = reparsed != null ? reparsed.document() : null;
