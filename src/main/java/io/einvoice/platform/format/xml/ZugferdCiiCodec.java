@@ -218,7 +218,9 @@ public class ZugferdCiiCodec implements FormatCodec {
             }
         }
 
-        return new ParseResult<>(builder.build(), guideline != null ? guideline : "CII-D16B", diagnostics);
+        CanonicalInvoice parsed = builder.build();
+        CodecUtils.warnOnMissingParsedValues(parsed, diagnostics);
+        return new ParseResult<>(parsed, guideline != null ? guideline : "CII-D16B", diagnostics);
     }
 
     @Override
@@ -227,6 +229,8 @@ public class ZugferdCiiCodec implements FormatCodec {
             throw new IllegalArgumentException("ZUGFeRD/CII codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "ZUGFeRD/CII");
         Document doc = XmlHelper.newDocument();
 
         Element root = doc.createElementNS(NS_RSM, "rsm:CrossIndustryInvoice");
@@ -354,7 +358,7 @@ public class ZugferdCiiCodec implements FormatCodec {
             }
         }
 
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice)) {
+        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
             Element taxEl = XmlHelper.appendEmptyNS(doc, set, NS_RAM, "ram:ApplicableTradeTax");
             XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:CalculatedAmount", CodecUtils.formatAmount(ts.taxAmount()));
             XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:TypeCode", "VAT");
@@ -386,7 +390,9 @@ public class ZugferdCiiCodec implements FormatCodec {
             if (ac.baseAmount() != null) {
                 XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:BasisAmount", CodecUtils.formatAmount(ac.baseAmount()));
             }
-            XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:ActualAmount", CodecUtils.formatAmount(ac.amount()));
+            if (ac.amount() != null) {
+                XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:ActualAmount", CodecUtils.formatAmount(ac.amount()));
+            }
             XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:ReasonCode", ac.reasonCode());
             XmlHelper.appendNS(doc, acEl, NS_RAM, "ram:Reason", ac.reason());
             if (ac.taxCategory() != null) {

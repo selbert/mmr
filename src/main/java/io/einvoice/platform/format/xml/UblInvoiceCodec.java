@@ -233,7 +233,9 @@ public class UblInvoiceCodec implements FormatCodec {
         }
 
         String version = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "UBLVersionID"), "2.1");
-        return new ParseResult<>(builder.build(), version, diagnostics);
+        CanonicalInvoice parsed = builder.build();
+        CodecUtils.warnOnMissingParsedValues(parsed, diagnostics);
+        return new ParseResult<>(parsed, version, diagnostics);
     }
 
     @Override
@@ -242,6 +244,8 @@ public class UblInvoiceCodec implements FormatCodec {
             throw new IllegalArgumentException("UBL 2.1 codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "UBL 2.1");
         boolean isCreditNote = invoice.typeCode() == InvoiceTypeCode.CREDIT_NOTE;
         String rootNs = isCreditNote ? NS_CREDIT_NOTE : NS_INVOICE;
         String rootTag = isCreditNote ? "CreditNote" : "Invoice";
@@ -376,7 +380,7 @@ public class UblInvoiceCodec implements FormatCodec {
             writeAllowanceCharge(doc, root, ac, currency);
         }
 
-        List<TaxSubtotal> taxSubtotals = CodecUtils.effectiveTaxSubtotals(invoice);
+        List<TaxSubtotal> taxSubtotals = CodecUtils.effectiveTaxSubtotals(invoice, diagnostics);
         BigDecimal taxTotal = CodecUtils.effectiveTaxTotalAmount(invoice);
         Element taxTotalEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:TaxTotal");
         appendCurrencyAmount(doc, taxTotalEl, "cbc:TaxAmount", taxTotal, currency);
@@ -628,7 +632,9 @@ public class UblInvoiceCodec implements FormatCodec {
         if (ac.multiplierPercent() != null) {
             XmlHelper.appendNS(doc, el, NS_CBC, "cbc:MultiplierFactorNumeric", CodecUtils.formatRate(ac.multiplierPercent()));
         }
-        appendCurrencyAmount(doc, el, "cbc:Amount", ac.amount(), currency);
+        if (ac.amount() != null) {
+            appendCurrencyAmount(doc, el, "cbc:Amount", ac.amount(), currency);
+        }
         if (ac.baseAmount() != null) {
             appendCurrencyAmount(doc, el, "cbc:BaseAmount", ac.baseAmount(), currency);
         }

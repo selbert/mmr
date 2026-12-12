@@ -265,7 +265,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
         int lineIdx = 1;
         for (Element p01 : XmlHelper.children(idoc, "E1EDP01")) {
             String id = CodecUtils.nonBlankOrDefault(XmlHelper.text(p01, "POSEX"), String.valueOf(lineIdx++));
-            BigDecimal qty = CodecUtils.nonNull(CodecUtils.parseDecimal(XmlHelper.text(p01, "MENGE")), BigDecimal.ONE);
+            BigDecimal qty = CodecUtils.parseDecimal(XmlHelper.text(p01, "MENGE"));
             String unit = CodecUtils.nonBlankOrDefault(XmlHelper.text(p01, "MENEE"), "C62");
             BigDecimal netwr = CodecUtils.parseDecimal(XmlHelper.text(p01, "NETWR"));
 
@@ -305,7 +305,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
                     unitPrice = betrg;
                 }
             }
-            if (unitPrice == null && netwr != null && qty.compareTo(BigDecimal.ZERO) != 0) {
+            if (unitPrice == null && netwr != null && qty != null && qty.compareTo(BigDecimal.ZERO) != 0) {
                 unitPrice = netwr.divide(qty, 2, RoundingMode.HALF_UP);
             }
 
@@ -365,7 +365,9 @@ public class SapIdocInvoicCodec implements FormatCodec {
                 headerNet, null, null, headerNet, headerTax, headerGross, null, null, headerGross
         ));
 
-        return new ParseResult<>(builder.build(), version, diagnostics);
+        CanonicalInvoice parsed = builder.build();
+        CodecUtils.warnOnMissingParsedValues(parsed, diagnostics);
+        return new ParseResult<>(parsed, version, diagnostics);
     }
 
     @Override
@@ -374,6 +376,8 @@ public class SapIdocInvoicCodec implements FormatCodec {
             throw new IllegalArgumentException("SAP IDoc INVOIC codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "SAP IDoc INVOIC");
         Document doc = XmlHelper.newDocument();
 
         Element root = doc.createElement("INVOIC02");
@@ -444,7 +448,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
         }
 
         // Taxes (E1EDK04)
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice)) {
+        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
             Element k04 = appendSegment(doc, idoc, "E1EDK04");
             XmlHelper.append(doc, k04, "MWSKZ", ts.category().code());
             XmlHelper.append(doc, k04, "MSATZ", CodecUtils.formatRate(ts.ratePercent()));

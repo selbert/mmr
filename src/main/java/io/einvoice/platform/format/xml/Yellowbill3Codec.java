@@ -5,6 +5,7 @@ import io.einvoice.platform.model.BusinessDocument;
 import io.einvoice.platform.model.CanonicalInvoice;
 import io.einvoice.platform.model.DocumentType;
 import io.einvoice.platform.model.InvoiceTypeCode;
+import io.einvoice.platform.model.common.AllowanceCharge;
 import io.einvoice.platform.model.common.BankAccount;
 import io.einvoice.platform.model.common.BillingPeriod;
 import io.einvoice.platform.model.common.Contact;
@@ -167,11 +168,11 @@ public class Yellowbill3Codec implements FormatCodec {
             String id = CodecUtils.nonBlankOrDefault(XmlHelper.text(li, "LineItemID"), String.valueOf(idx++));
             String name = CodecUtils.nonBlankOrDefault(XmlHelper.text(li, "ProductName"), XmlHelper.text(li, "Description"));
             String desc = XmlHelper.text(li, "Description");
-            BigDecimal qty = CodecUtils.nonNull(CodecUtils.parseDecimal(XmlHelper.text(li, "Quantity")), BigDecimal.ONE);
+            BigDecimal qty = CodecUtils.parseDecimal(XmlHelper.text(li, "Quantity"));
             String unit = CodecUtils.nonBlankOrDefault(XmlHelper.text(li, "Unit"), "C62");
             BigDecimal unitPrice = CodecUtils.parseDecimal(XmlHelper.text(li, "UnitPrice"));
             BigDecimal lineAmt = CodecUtils.parseDecimal(XmlHelper.text(li, "LineAmount"));
-            if (lineAmt == null && unitPrice != null) {
+            if (lineAmt == null && unitPrice != null && qty != null) {
                 lineAmt = unitPrice.multiply(qty);
             }
 
@@ -194,14 +195,27 @@ public class Yellowbill3Codec implements FormatCodec {
             TaxCategory cat = TaxCategory.fromCode(XmlHelper.text(taxEl, "Category"));
             BigDecimal rate = CodecUtils.parseDecimal(XmlHelper.text(taxEl, "Rate"));
 
+            List<AllowanceCharge> lineAllowances = new ArrayList<>();
+            for (Element acEl : XmlHelper.children(li, "AllowanceCharge")) {
+                lineAllowances.add(parseAllowanceCharge(acEl));
+            }
             builder.addLineItem(new LineItem(
                     id, name, desc, qty, unit, unitPrice, BigDecimal.ONE, lineAmt,
-                    sellerProdId, buyerProdId, stdProdId, cat, rate, List.of(),
+                    sellerProdId, buyerProdId, stdProdId, cat, rate, lineAllowances,
                     XmlHelper.text(li, "OrderLineReference")
             ));
         }
 
+        // Document-level allowances/charges (detail, not just Summary totals).
+        for (Element acEl : XmlHelper.children(inv, "AllowanceCharge")) {
+            builder.addAllowanceCharge(parseAllowanceCharge(acEl));
+        }
         Element summary = XmlHelper.firstChild(inv, "Summary");
+        if (summary != null) {
+            for (Element acEl : XmlHelper.children(summary, "AllowanceCharge")) {
+                builder.addAllowanceCharge(parseAllowanceCharge(acEl));
+            }
+        }
         if (summary != null) {
             BigDecimal lineTotal = CodecUtils.parseDecimal(XmlHelper.text(summary, "LineTotalAmount"));
             BigDecimal allowanceTotal = CodecUtils.parseDecimal(XmlHelper.text(summary, "AllowanceTotalAmount"));
@@ -238,7 +252,9 @@ public class Yellowbill3Codec implements FormatCodec {
         }
 
         String version = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "Header", "Version"), "3.0");
-        return new ParseResult<>(builder.build(), version, diagnostics);
+        CanonicalInvoice parsed = builder.build();
+        CodecUtils.warnOnMissingParsedValues(parsed, diagnostics);
+        return new ParseResult<>(parsed, version, diagnostics);
     }
 
     @Override
@@ -247,6 +263,7 @@ public class Yellowbill3Codec implements FormatCodec {
             throw new IllegalArgumentException("Yellowbill 3 codec supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
         Document doc = XmlHelper.newDocument();
 
         Element envelope = doc.createElement("Envelope");
@@ -334,11 +351,20 @@ public class Yellowbill3Codec implements FormatCodec {
             XmlHelper.append(doc, li, "UnitPrice", CodecUtils.formatAmount(item.unitPrice() != null ? item.unitPrice() : item.lineExtensionAmount()));
             XmlHelper.append(doc, li, "LineAmount", CodecUtils.formatAmount(item.lineExtensionAmount()));
             XmlHelper.append(doc, li, "OrderLineReference", item.orderLineReference());
+            for (AllowanceCharge ac : item.allowancesCharges()) {
+                writeAllowanceCharge(doc, li, ac);
+            }
             Element tax = XmlHelper.appendEmpty(doc, li, "Tax");
             XmlHelper.append(doc, tax, "Category", item.taxCategory().code());
             if (item.taxRatePercent() != null) {
                 XmlHelper.append(doc, tax, "Rate", CodecUtils.formatRate(item.taxRatePercent()));
             }
+        }
+
+        // Document-level allowances/charges in detail, so they survive a
+        // round-trip instead of collapsing into Summary totals only.
+        for (AllowanceCharge ac : invoice.allowancesCharges()) {
+            writeAllowanceCharge(doc, inv, ac);
         }
 
         Element summary = XmlHelper.appendEmpty(doc, inv, "Summary");
@@ -350,17 +376,25 @@ public class Yellowbill3Codec implements FormatCodec {
         BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
 
         XmlHelper.append(doc, summary, "LineTotalAmount", CodecUtils.formatAmount(lineExt));
-        if (invoice.totals() != null && invoice.totals().allowanceTotalAmount() != null) {
-            XmlHelper.append(doc, summary, "AllowanceTotalAmount", CodecUtils.formatAmount(invoice.totals().allowanceTotalAmount()));
+        BigDecimal allowanceTotal = invoice.totals() != null ? invoice.totals().allowanceTotalAmount() : null;
+        if (allowanceTotal == null) {
+            allowanceTotal = sumAllowancesCharges(invoice, false);
         }
-        if (invoice.totals() != null && invoice.totals().chargeTotalAmount() != null) {
-            XmlHelper.append(doc, summary, "ChargeTotalAmount", CodecUtils.formatAmount(invoice.totals().chargeTotalAmount()));
+        if (allowanceTotal != null) {
+            XmlHelper.append(doc, summary, "AllowanceTotalAmount", CodecUtils.formatAmount(allowanceTotal));
+        }
+        BigDecimal chargeTotal = invoice.totals() != null ? invoice.totals().chargeTotalAmount() : null;
+        if (chargeTotal == null) {
+            chargeTotal = sumAllowancesCharges(invoice, true);
+        }
+        if (chargeTotal != null) {
+            XmlHelper.append(doc, summary, "ChargeTotalAmount", CodecUtils.formatAmount(chargeTotal));
         }
         XmlHelper.append(doc, summary, "TaxBasisTotalAmount", CodecUtils.formatAmount(net));
         XmlHelper.append(doc, summary, "TaxTotalAmount", CodecUtils.formatAmount(taxTotal));
 
         Element tb = XmlHelper.appendEmpty(doc, summary, "TaxBreakdown");
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice)) {
+        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
             Element t = XmlHelper.appendEmpty(doc, tb, "Tax");
             XmlHelper.append(doc, t, "Category", ts.category().code());
             XmlHelper.append(doc, t, "Rate", CodecUtils.formatRate(ts.ratePercent()));
@@ -372,6 +406,89 @@ public class Yellowbill3Codec implements FormatCodec {
         XmlHelper.append(doc, summary, "PayableAmount", CodecUtils.formatAmount(payable));
 
         return new SerializeResult(XmlHelper.toPrettyXmlBytes(doc), "application/xml", "xml", diagnostics);
+    }
+
+    private AllowanceCharge parseAllowanceCharge(Element el) {
+        String indicator = XmlHelper.text(el, "ChargeIndicator");
+        if (indicator == null) {
+            indicator = XmlHelper.attr(el, "ChargeIndicator");
+        }
+        boolean charge;
+        if (indicator != null) {
+            charge = Boolean.parseBoolean(indicator.trim());
+        } else {
+            String type = CodecUtils.nonBlankOrDefault(XmlHelper.attr(el, "Type"), "");
+            charge = "CHARGE".equalsIgnoreCase(type) || "SURCHARGE".equalsIgnoreCase(type);
+        }
+        String reason = XmlHelper.text(el, "Reason");
+        if (reason == null) {
+            reason = XmlHelper.text(el, "AllowanceChargeReason");
+        }
+        String reasonCode = XmlHelper.text(el, "ReasonCode");
+        if (reasonCode == null) {
+            reasonCode = XmlHelper.text(el, "AllowanceChargeReasonCode");
+        }
+        BigDecimal amount = CodecUtils.parseDecimal(XmlHelper.text(el, "Amount"));
+        BigDecimal baseAmount = CodecUtils.parseDecimal(XmlHelper.text(el, "BaseAmount"));
+        BigDecimal multiplier = CodecUtils.parseDecimal(XmlHelper.text(el, "MultiplierPercent"));
+        if (multiplier == null) {
+            multiplier = CodecUtils.parseDecimal(XmlHelper.text(el, "MultiplierFactorNumeric"));
+        }
+        if (multiplier == null) {
+            multiplier = CodecUtils.parseDecimal(XmlHelper.text(el, "Percent"));
+        }
+        Element taxEl = XmlHelper.firstChild(el, "Tax");
+        if (taxEl == null) {
+            taxEl = XmlHelper.firstChild(el, "TaxCategory");
+        }
+        String categoryCode = taxEl != null ? XmlHelper.text(taxEl, "Category") : null;
+        if (categoryCode == null && taxEl != null) {
+            categoryCode = XmlHelper.text(taxEl, "ID");
+        }
+        BigDecimal taxRate = taxEl != null ? CodecUtils.parseDecimal(XmlHelper.text(taxEl, "Rate")) : null;
+        if (taxRate == null && taxEl != null) {
+            taxRate = CodecUtils.parseDecimal(XmlHelper.text(taxEl, "Percent"));
+        }
+        return new AllowanceCharge(charge, reason, reasonCode, amount, baseAmount, multiplier,
+                categoryCode != null || taxRate != null ? TaxCategory.fromCode(categoryCode) : null,
+                taxRate);
+    }
+
+    private void writeAllowanceCharge(Document doc, Element parent, AllowanceCharge ac) {
+        Element el = XmlHelper.appendEmpty(doc, parent, "AllowanceCharge");
+        XmlHelper.append(doc, el, "ChargeIndicator", String.valueOf(ac.chargeIndicator()));
+        XmlHelper.append(doc, el, "ReasonCode", ac.reasonCode());
+        XmlHelper.append(doc, el, "Reason", ac.reason());
+        if (ac.multiplierPercent() != null) {
+            XmlHelper.append(doc, el, "MultiplierPercent", CodecUtils.formatRate(ac.multiplierPercent()));
+        }
+        // A missing amount is omitted (and warned about by the serialize audit)
+        // rather than written as an invented 0.00.
+        if (ac.amount() != null) {
+            XmlHelper.append(doc, el, "Amount", CodecUtils.formatAmount(ac.amount()));
+        }
+        if (ac.baseAmount() != null) {
+            XmlHelper.append(doc, el, "BaseAmount", CodecUtils.formatAmount(ac.baseAmount()));
+        }
+        if (ac.taxCategory() != null || ac.taxRatePercent() != null) {
+            Element tax = XmlHelper.appendEmpty(doc, el, "Tax");
+            if (ac.taxCategory() != null) {
+                XmlHelper.append(doc, tax, "Category", ac.taxCategory().code());
+            }
+            if (ac.taxRatePercent() != null) {
+                XmlHelper.append(doc, tax, "Rate", CodecUtils.formatRate(ac.taxRatePercent()));
+            }
+        }
+    }
+
+    private static BigDecimal sumAllowancesCharges(CanonicalInvoice invoice, boolean charge) {
+        BigDecimal sum = null;
+        for (AllowanceCharge ac : invoice.allowancesCharges()) {
+            if (ac.chargeIndicator() == charge && ac.amount() != null) {
+                sum = sum == null ? ac.amount() : sum.add(ac.amount());
+            }
+        }
+        return sum;
     }
 
     private Party parseParty(Element el) {
