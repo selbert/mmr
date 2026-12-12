@@ -104,7 +104,12 @@ public class UblOrderCodec implements FormatCodec {
 
         String documentNumber = XmlHelper.text(root, "ID");
         LocalDate issueDate = CodecUtils.parseFlexibleDate(XmlHelper.text(root, "IssueDate"));
-        String currencyCode = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "DocumentCurrencyCode"), "CHF");
+        String rawCurrency = XmlHelper.text(root, "DocumentCurrencyCode");
+        CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"CHF\"");
+        CodecUtils.warnDefaultedIdentity(diagnostics, documentNumber, "documentNumber", "\"PO-UNKNOWN\"");
+        CodecUtils.warnDefaultedIdentity(diagnostics,
+                issueDate != null ? issueDate.toString() : null, "issueDate", "today's date");
+        String currencyCode = CodecUtils.nonBlankOrDefault(rawCurrency, "CHF");
         String buyerReference = XmlHelper.text(root, "BuyerReference");
         String contractReference = XmlHelper.text(root, "ContractDocumentReference", "ID");
 
@@ -205,6 +210,14 @@ public class UblOrderCodec implements FormatCodec {
             throw new IllegalArgumentException("UBL Order codec supports ORDER documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CodecUtils.warnDefaultedIdentity(diagnostics, order.currencyCode(), "currencyCode", "\"CHF\"");
+        CodecUtils.warnDefaultedIdentity(diagnostics, order.documentNumber(), "documentNumber", "\"PO-UNKNOWN\"");
+        CodecUtils.warnDefaultedIdentity(diagnostics,
+                order.issueDate() != null ? order.issueDate().toString() : null, "issueDate", "today's date");
+        for (int i = 0; i < order.lineItems().size(); i++) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, order.lineItems().get(i).name(),
+                    "lineItems[" + i + "].name", "\"Item\"");
+        }
 
         Document doc = XmlHelper.newDocument();
         Element root = doc.createElementNS(NS_ORDER, "Order");
@@ -375,6 +388,11 @@ public class UblOrderCodec implements FormatCodec {
                 XmlHelper.appendNS(doc, sid, NS_CBC, "cbc:ID", item.sellerItemId());
             }
             if (item.standardItemId() != null) {
+                // No scheme in the canonical model: schemeID 0160 (GTIN) is assumed, not carried over.
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                        "lineItems[" + i + "].standardItemId",
+                        "lineItems[" + i + "].standardItemId has no scheme in the canonical model; "
+                                + "schemeID will be defaulted to \"0160\" (GTIN)."));
                 Element std = XmlHelper.appendEmptyNS(doc, itemEl, NS_CAC, "cac:StandardItemIdentification");
                 Element idEl = XmlHelper.appendNS(doc, std, NS_CBC, "cbc:ID", item.standardItemId());
                 if (idEl != null) {
