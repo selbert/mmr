@@ -153,8 +153,7 @@ public class Yellowbill2Codec implements FormatCodec {
                 }
                 String refType = XmlHelper.text(payInfo, "ReferenceType");
                 if (refType == null && refNo != null) {
-                    refType = refNo.replaceAll("\\s+", "").matches("\\d{27}")
-                            ? PaymentMeans.REF_TYPE_QRR : PaymentMeans.REF_TYPE_NON;
+                    refType = SwissQrReferenceUtils.inferReferenceType(refNo);
                 }
                 BankAccount bank = iban != null ? new BankAccount(iban, bic, null, null) : null;
                 builder.paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER, refNo, refType, bank, null));
