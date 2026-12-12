@@ -212,8 +212,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
         }
         if (bankAccount != null || paymentRef != null) {
             builder.paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER, paymentRef,
-                    paymentRef != null && paymentRef.replaceAll("\\s+", "").matches("\\d{27}")
-                            ? PaymentMeans.REF_TYPE_QRR : PaymentMeans.REF_TYPE_NON,
+                    SwissQrReferenceUtils.inferReferenceType(paymentRef),
                     bankAccount, null));
         }
 
