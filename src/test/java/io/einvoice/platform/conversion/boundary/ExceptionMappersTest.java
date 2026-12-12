@@ -1,6 +1,8 @@
 package io.einvoice.platform.conversion.boundary;
 
 import io.einvoice.platform.conversion.entity.ConversionException;
+import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
@@ -57,5 +59,26 @@ class ExceptionMappersTest {
                 new IllegalArgumentException("Format identifier must not be blank"));
         assertEquals(400, response.getStatus());
         assertEquals("INVALID_REQUEST", ((ErrorResponseDto) response.getEntity()).errorCode());
+    }
+
+    @Test
+    void framework413MapsToPayloadTooLargeWithoutLeakingMessage() {
+        Response response = mappers.mapWebApplicationException(
+                new ClientErrorException("Request entity too large: internal detail", 413));
+        assertEquals(413, response.getStatus());
+        ErrorResponseDto body = (ErrorResponseDto) response.getEntity();
+        assertEquals(413, body.status());
+        assertEquals("PAYLOAD_TOO_LARGE", body.errorCode());
+        assertFalse(body.message().contains("internal detail"));
+    }
+
+    @Test
+    void otherFrameworkStatusesArePreservedWithoutLeakingMessage() {
+        Response response = mappers.mapWebApplicationException(
+                new WebApplicationException("secret path /tmp/upload123", 415));
+        assertEquals(415, response.getStatus());
+        ErrorResponseDto body = (ErrorResponseDto) response.getEntity();
+        assertEquals("HTTP_415", body.errorCode());
+        assertFalse(body.message().contains("secret"));
     }
 }

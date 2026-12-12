@@ -49,6 +49,36 @@ class PayloadSizeLimitTest {
     }
 
     @Test
+    void rejectsBase64ThatCannotDecodeWithinTheLimitBeforeDecoding() {
+        // 2048 Base64 chars decode to at least 1534 bytes > 1024 limit.
+        ConversionException ex = assertThrows(ConversionException.class,
+                () -> PayloadSizeLimit.checkBase64Length("A".repeat(2048), LIMIT));
+        assertEquals(413, ex.httpStatus());
+        assertEquals("PAYLOAD_TOO_LARGE", ex.errorCode());
+    }
+
+    @Test
+    void allowsBase64ThatMayDecodeWithinTheLimit() {
+        // 1368 chars decode to at most 1026 and at least 1024 bytes: may fit
+        // exactly (with padding), so the pre-check must not reject it; the
+        // exact check on decoded bytes decides.
+        assertDoesNotThrow(() -> PayloadSizeLimit.checkBase64Length("A".repeat(1368), LIMIT));
+        assertDoesNotThrow(() -> PayloadSizeLimit.checkBase64Length(null, LIMIT));
+        assertDoesNotThrow(() -> PayloadSizeLimit.checkBase64Length("", LIMIT));
+    }
+
+    @Test
+    void rejectsTextLongerThanTheLimitBeforeEncoding() {
+        // UTF-8 needs at least one byte per char.
+        ConversionException ex = assertThrows(ConversionException.class,
+                () -> PayloadSizeLimit.checkTextLength("x".repeat(1025), LIMIT));
+        assertEquals(413, ex.httpStatus());
+        assertEquals("PAYLOAD_TOO_LARGE", ex.errorCode());
+        assertDoesNotThrow(() -> PayloadSizeLimit.checkTextLength("x".repeat(1024), LIMIT));
+        assertDoesNotThrow(() -> PayloadSizeLimit.checkTextLength(null, LIMIT));
+    }
+
+    @Test
     void defaultLimitIsTenMebibytes() {
         assertEquals(10L * 1024 * 1024, PayloadSizeLimit.DEFAULT_MAX_PAYLOAD_BYTES);
     }

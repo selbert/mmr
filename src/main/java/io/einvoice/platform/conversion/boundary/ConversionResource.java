@@ -196,8 +196,11 @@ public class ConversionResource {
         }
         byte[] raw;
         if (request.contentBase64() != null && !request.contentBase64().isBlank()) {
+            // Reject before allocating the decoded array; exact check below.
+            PayloadSizeLimit.checkBase64Length(request.contentBase64(), maxPayloadBytes);
             raw = Base64.getDecoder().decode(request.contentBase64());
         } else if (request.content() != null && !request.content().isBlank()) {
+            PayloadSizeLimit.checkTextLength(request.content(), maxPayloadBytes);
             raw = request.content().getBytes(StandardCharsets.UTF_8);
         } else {
             throw new ConversionException(400, "EMPTY_PAYLOAD", "Provide either 'content' or 'contentBase64'");
@@ -231,6 +234,10 @@ public class ConversionResource {
         if (targetFormat == null || targetFormat.isBlank()) {
             throw new ConversionException(400, "MISSING_TARGET_FORMAT", "Form field 'targetFormat' is required");
         }
+        // Reject from the reported upload size before reading the temp file
+        // into heap; the framework max-multipart-file-size limit already
+        // bounded how much was written to disk.
+        PayloadSizeLimit.check(file.size(), maxPayloadBytes);
         byte[] raw;
         try {
             raw = Files.readAllBytes(file.uploadedFile());
