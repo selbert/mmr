@@ -80,7 +80,11 @@ class ValidationSecurityAndOpsE2ETest {
                 .body("errorCode", equalTo("VALIDATION_FAILED"))
                 .body("diagnostics.code", hasItems("INVALID_CURRENCY", "INVALID_IBAN_CHECKSUM", "INVALID_QRR_CHECKSUM"));
 
-        // Detailed JSON endpoint with failOnValidationError=false allows best-effort conversion while surfacing diagnostics
+        // Detailed JSON endpoint with failOnValidationError=false allows best-effort conversion while surfacing diagnostics.
+        // verified=false is correct here, not a regression: the fixture declares a tax total of
+        // 50.00 while its only tax subtotal is 10.00, and serialization writes the breakdown sum
+        // (BR-CO-14), so post-conversion verification rightly reports the tax-total mismatch
+        // instead of claiming the broken attributes were preserved.
         String invalidXml = new String(invalidUbl, java.nio.charset.StandardCharsets.UTF_8);
         given()
                 .contentType(ContentType.JSON)
@@ -90,8 +94,9 @@ class ValidationSecurityAndOpsE2ETest {
                 .statusCode(200)
                 .body("sourceFormat", equalTo("UBL_21"))
                 .body("targetFormat", equalTo("YELLOWBILL_3"))
-                .body("verified", is(true))
-                .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH"));
+                .body("verified", is(false))
+                .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH",
+                        "POST_CONVERSION_ATTRIBUTE_MISMATCH"));
 
         // Invoice with dueDate < issueDate, invalid ISO country code XX, and duplicate line IDs -> 422 VALIDATION_FAILED
         String badAttributesUbl = new String(readSample("/samples/sample-ubl-21.xml"), java.nio.charset.StandardCharsets.UTF_8)
