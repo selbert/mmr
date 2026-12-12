@@ -4,6 +4,7 @@ import io.einvoice.platform.documents.entity.BusinessDocument;
 import io.einvoice.platform.documents.entity.CanonicalInvoice;
 import io.einvoice.platform.documents.entity.DocumentType;
 import io.einvoice.platform.documents.entity.InvoiceTypeCode;
+import io.einvoice.platform.documents.entity.AllowanceCharge;
 import io.einvoice.platform.documents.entity.BankAccount;
 import io.einvoice.platform.documents.entity.LineItem;
 import io.einvoice.platform.documents.entity.MonetaryTotals;
@@ -15,6 +16,7 @@ import io.einvoice.platform.documents.entity.TaxCategory;
 import io.einvoice.platform.documents.entity.TaxRegistration;
 import io.einvoice.platform.documents.entity.TaxSubtotal;
 import io.einvoice.platform.conversion.entity.ConversionDiagnostic;
+import io.einvoice.platform.conversion.entity.ConversionException;
 import io.einvoice.platform.conversion.entity.DetectionResult;
 import io.einvoice.platform.formats.entity.FormatCapability;
 import io.einvoice.platform.formats.entity.FormatCodec;
@@ -27,6 +29,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -116,6 +119,8 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         CanonicalInvoice.Builder builder = CanonicalInvoice.builder();
 
         String detectedVersion = "D:96A:UN";
+        int messageCount = 0;
+        int bgmCount = 0;
         boolean seenBgm = false;
         boolean inSummary = false;
         boolean inLineSection = false;
@@ -144,6 +149,8 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         BigDecimal pendingTaxBasis = null;
         BigDecimal pendingTaxAmount = null;
         List<TaxSubtotal> taxSubtotals = new ArrayList<>();
+        List<AllowanceCharge> docAllowances = new ArrayList<>();
+        AlcAccum pendingAlc = null;
 
         for (String rawSeg : segments) {
             String seg = rawSeg.replace("\r", "").replace("\n", "").trim();
@@ -158,6 +165,12 @@ public class UnEdifactInvoicCodec implements FormatCodec {
 
             switch (tag) {
                 case "UNH" -> {
+                    messageCount++;
+                    if (messageCount > 1) {
+                        throw new ConversionException(422, "EDIFACT_MULTIPLE_MESSAGES",
+                                "UN/EDIFACT interchange contains more than one message; "
+                                        + "only single-message INVOIC interchanges are supported.");
+                    }
                     if (elems.size() > 2) {
                         List<String> msgId = splitEscaped(elems.get(2), compSep, releaseChar);
                         if (msgId.size() >= 4) {
@@ -166,6 +179,12 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                     }
                 }
                 case "BGM" -> {
+                    bgmCount++;
+                    if (bgmCount > 1) {
+                        throw new ConversionException(422, "EDIFACT_MULTIPLE_MESSAGES",
+                                "UN/EDIFACT interchange contains more than one INVOIC document; "
+                                        + "only single-message INVOIC interchanges are supported.");
+                    }
                     seenBgm = true;
                     String typeCode = firstComp(elems, 1, compSep, releaseChar);
                     builder.typeCode(CodecUtils.parseTypeCode(typeCode, diagnostics));
@@ -178,7 +197,15 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                         List<String> comps = splitEscaped(elems.get(1), compSep, releaseChar);
                         String qual = comps.size() > 0 ? comps.get(0) : "";
                         String val = comps.size() > 1 ? comps.get(1) : "";
-                        LocalDate date = CodecUtils.parseFlexibleDate(val);
+                        String format = comps.size() > 2 ? comps.get(2).trim() : "";
+                        LocalDate date = parseDtmDate(val, format);
+                        if (date == null && !val.isBlank()
+                                && ("137".equals(qual) || "13".equals(qual) || "35".equals(qual))) {
+                            diagnostics.add(ConversionDiagnostic.warning("EDIFACT_DTM_FORMAT_UNSUPPORTED",
+                                    "DTM+" + qual,
+                                    "DTM date '" + val + "' with format code '" + format
+                                            + "' could not be parsed; the date will be omitted."));
+                        }
                         if (date != null) {
                             switch (qual) {
                                 case "137" -> {
@@ -279,10 +306,14 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                     }
                 }
                 case "LIN" -> {
+                    if (pendingAlc != null) {
+                        flushAlc(pendingAlc, docAllowances, null, diagnostics);
+                        pendingAlc = null;
+                    }
                     inLineSection = true;
                     activeNadRole = null;
                     if (currentLine != null) {
-                        lines.add(currentLine.toLineItem());
+                        lines.add(currentLine.toLineItem(diagnostics));
                     }
                     currentLine = new LineAccum();
                     currentLine.id = elems.size() > 1 ? unescape(elems.get(1), releaseChar) : String.valueOf(lines.size() + 1);
@@ -334,13 +365,27 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                     if (currentLine != null && elems.size() > 1) {
                         List<String> p = splitEscaped(elems.get(1), compSep, releaseChar);
                         if (p.size() >= 2) {
-                            currentLine.unitPrice = CodecUtils.parseDecimal(p.get(1));
+                            String priceQual = p.get(0).trim();
+                            BigDecimal price = CodecUtils.parseDecimal(p.get(1));
+                            switch (priceQual) {
+                                case "AAA" -> currentLine.unitPrice = price;
+                                case "AAB" -> currentLine.grossUnitPrice = price;
+                                default -> diagnostics.add(ConversionDiagnostic.warning(
+                                        "EDIFACT_PRICE_QUALIFIER_IGNORED",
+                                        "lineItems[" + lines.size() + "].unitPrice",
+                                        "PRI qualifier '" + priceQual + "' is not a net (AAA) or gross (AAB) "
+                                                + "price; the price will be ignored."));
+                            }
                         }
                     }
                 }
                 case "UNS" -> {
+                    if (pendingAlc != null) {
+                        flushAlc(pendingAlc, docAllowances, currentLine, diagnostics);
+                        pendingAlc = null;
+                    }
                     if (currentLine != null) {
-                        lines.add(currentLine.toLineItem());
+                        lines.add(currentLine.toLineItem(diagnostics));
                         currentLine = null;
                     }
                     inLineSection = false;
@@ -376,12 +421,32 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                         pendingTaxAmount = null;
                     }
                 }
+                case "ALC" -> {
+                    if (pendingAlc != null) {
+                        flushAlc(pendingAlc, docAllowances, currentLine, diagnostics);
+                    }
+                    pendingAlc = new AlcAccum();
+                    pendingAlc.charge = elems.size() > 1 && "C".equals(elems.get(1).trim());
+                    pendingAlc.reasonCode = firstComp(elems, 5, compSep, releaseChar);
+                }
+                case "PCD" -> {
+                    if (pendingAlc != null && elems.size() > 1) {
+                        List<String> pcd = splitEscaped(elems.get(1), compSep, releaseChar);
+                        if (pcd.size() >= 2 && "3".equals(pcd.get(0).trim())) {
+                            pendingAlc.percent = CodecUtils.parseDecimal(pcd.get(1));
+                        }
+                    }
+                }
                 case "MOA" -> {
                     if (elems.size() > 1) {
                         List<String> m = splitEscaped(elems.get(1), compSep, releaseChar);
                         String qual = m.size() > 0 ? m.get(0) : "";
                         BigDecimal amt = m.size() > 1 ? CodecUtils.parseDecimal(m.get(1)) : null;
-                        if (inLineSection && currentLine != null) {
+                        if (pendingAlc != null && ("204".equals(qual) || "8".equals(qual) || "131".equals(qual))) {
+                            pendingAlc.amount = amt;
+                            flushAlc(pendingAlc, docAllowances, currentLine, diagnostics);
+                            pendingAlc = null;
+                        } else if (inLineSection && currentLine != null) {
                             if ("203".equals(qual) || "66".equals(qual)) {
                                 currentLine.lineAmount = amt;
                             }
@@ -409,6 +474,15 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                                 }
                                 default -> { }
                             }
+                        } else {
+                            // Header MOA (before the detail section): keep as
+                            // fallback totals; summary MOA values overwrite them.
+                            switch (qual) {
+                                case "79", "125" -> { if (netTotal == null) netTotal = amt; }
+                                case "124", "176" -> { if (taxTotal == null) taxTotal = amt; }
+                                case "77", "86", "9" -> { if (grossTotal == null) grossTotal = amt; }
+                                default -> { }
+                            }
                         }
                     }
                 }
@@ -416,8 +490,12 @@ public class UnEdifactInvoicCodec implements FormatCodec {
             }
         }
 
+        if (pendingAlc != null) {
+            flushAlc(pendingAlc, docAllowances, currentLine, diagnostics);
+            pendingAlc = null;
+        }
         if (currentLine != null) {
-            lines.add(currentLine.toLineItem());
+            lines.add(currentLine.toLineItem(diagnostics));
         }
         if (pendingTaxRate != null && (pendingTaxBasis != null || pendingTaxAmount != null)) {
             taxSubtotals.add(new TaxSubtotal(pendingTaxBasis, pendingTaxAmount, pendingTaxCat, pendingTaxRate, null));
@@ -438,6 +516,7 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         }
         builder.lineItems(lines);
         builder.taxSubtotals(taxSubtotals);
+        builder.allowancesCharges(docAllowances);
 
         if (taxTotal == null && taxSubtotals.stream().anyMatch(ts -> ts.taxAmount() != null)) {
             taxTotal = taxSubtotals.stream()
@@ -445,8 +524,10 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                     .filter(v -> v != null)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         }
+        BigDecimal allowanceTotal = sumAllowances(docAllowances, false);
+        BigDecimal chargeTotal = sumAllowances(docAllowances, true);
         builder.totals(new MonetaryTotals(
-                netTotal, null, null, netTotal, taxTotal, grossTotal, null, null, grossTotal
+                netTotal, allowanceTotal, chargeTotal, netTotal, taxTotal, grossTotal, null, null, grossTotal
         ));
 
         if (!seenBgm) {
@@ -464,7 +545,8 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
         CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "EUR");
-        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "UN/EDIFACT INVOIC");
+        // Line allowances/charges are serialized as ALC segments, so no
+        // LOSS_LINE_ALLOWANCES_CHARGES warning is emitted for EDIFACT.
         if (invoice.seller() == null || invoice.seller().partyId() == null) {
             CodecUtils.warnDefaultedIdentity(diagnostics, null, "seller.partyId", "\"SENDER\"");
         }
@@ -568,6 +650,10 @@ public class UnEdifactInvoicCodec implements FormatCodec {
             msgSegments.add(fii.toString());
         }
 
+        for (AllowanceCharge ac : invoice.allowancesCharges()) {
+            appendAlc(msgSegments, ac);
+        }
+
         List<LineItem> lines = CodecUtils.effectiveLineItems(invoice, diagnostics);
         int idx = 1;
         for (LineItem item : lines) {
@@ -587,6 +673,9 @@ public class UnEdifactInvoicCodec implements FormatCodec {
             msgSegments.add("MOA+203:" + CodecUtils.formatAmount(item.lineExtensionAmount()) + "'");
             BigDecimal price = item.unitPrice() != null ? item.unitPrice() : item.lineExtensionAmount();
             msgSegments.add("PRI+AAA:" + CodecUtils.formatAmount(price) + "'");
+            for (AllowanceCharge ac : item.allowancesCharges()) {
+                appendAlc(msgSegments, ac);
+            }
             if (item.orderLineReference() != null) {
                 msgSegments.add("RFF+ON:" + escape(CodecUtils.nonBlankOrDefault(invoice.orderReference(), ""))
                         + ":" + escape(item.orderLineReference()) + "'");
@@ -621,6 +710,68 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         edi.append("UNZ+1+1'\n");
 
         return new SerializeResult(edi.toString().getBytes(StandardCharsets.UTF_8), "application/edifact", "edi", diagnostics);
+    }
+
+    private static void appendAlc(List<String> segments, AllowanceCharge ac) {
+        StringBuilder alc = new StringBuilder("ALC+").append(ac.chargeIndicator() ? "C" : "A");
+        if (ac.reasonCode() != null) {
+            alc.append("++++").append(escape(ac.reasonCode()));
+        }
+        segments.add(alc.append('\'').toString());
+        if (ac.multiplierPercent() != null) {
+            segments.add("PCD+3:" + CodecUtils.formatRate(ac.multiplierPercent()) + "'");
+        }
+        if (ac.amount() != null) {
+            segments.add("MOA+" + (ac.chargeIndicator() ? "8" : "204") + ":"
+                    + CodecUtils.formatAmount(ac.amount()) + "'");
+        }
+    }
+
+    private static void flushAlc(AlcAccum alc, List<AllowanceCharge> docAllowances,
+                                 LineAccum currentLine, List<ConversionDiagnostic> diagnostics) {
+        if (alc.amount == null && alc.percent == null) {
+            diagnostics.add(ConversionDiagnostic.warning("EDIFACT_ALLOWANCE_CHARGE_WITHOUT_AMOUNT",
+                    "allowancesCharges",
+                    "ALC segment without a following MOA amount or PCD percentage; "
+                            + "the allowance/charge will be omitted."));
+            return;
+        }
+        AllowanceCharge ac = new AllowanceCharge(alc.charge, null, alc.reasonCode,
+                alc.amount, null, alc.percent, null, null);
+        if (currentLine != null) {
+            currentLine.allowances.add(ac);
+        } else {
+            docAllowances.add(ac);
+        }
+    }
+
+    private static BigDecimal sumAllowances(List<AllowanceCharge> allowances, boolean charge) {
+        BigDecimal sum = null;
+        for (AllowanceCharge ac : allowances) {
+            if (ac.chargeIndicator() == charge && ac.amount() != null) {
+                sum = sum == null ? ac.amount() : sum.add(ac.amount());
+            }
+        }
+        return sum;
+    }
+
+    /** EDIFACT DTM format codes (DE 2379): 101 YYMMDD, 102 CCYYMMDD, 201 YYMMDDHHMM, 203 CCYYMMDDHHMM, 204 CCYYMMDDHHMMSS. */
+    private static LocalDate parseDtmDate(String value, String format) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String v = value.trim();
+        try {
+            return switch (format) {
+                case "101", "201" -> v.length() >= 6 ? CodecUtils.parseFlexibleDate(v.substring(0, 6)) : null;
+                case "102", "203", "204" -> v.length() >= 8
+                        ? LocalDate.parse(v.substring(0, 8), CodecUtils.BASIC_ISO_DATE) : null;
+                case "" -> CodecUtils.parseFlexibleDate(v);
+                default -> null;
+            };
+        } catch (DateTimeException e) {
+            return null;
+        }
     }
 
     private void appendNad(List<String> segments, String role, Party party) {
@@ -752,6 +903,13 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         return slice.isBlank() ? "D:96A:UN" : slice.trim();
     }
 
+    private static final class AlcAccum {
+        boolean charge;
+        String reasonCode;
+        BigDecimal amount;
+        BigDecimal percent;
+    }
+
     private static final class LineAccum {
         String id;
         String name;
@@ -759,7 +917,9 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         BigDecimal quantity;
         String unitCode = "C62";
         BigDecimal unitPrice;
+        BigDecimal grossUnitPrice;
         BigDecimal lineAmount;
+        List<AllowanceCharge> allowances = new ArrayList<>();
         String sellerId;
         String buyerId;
         String standardId;
@@ -767,10 +927,27 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         BigDecimal taxRate;
         String orderLineRef;
 
-        LineItem toLineItem() {
+        LineItem toLineItem(List<ConversionDiagnostic> diagnostics) {
             BigDecimal qty = quantity;
             BigDecimal net = lineAmount;
             BigDecimal price = unitPrice;
+            if (price == null && grossUnitPrice != null) {
+                if (taxRate != null && taxRate.compareTo(BigDecimal.ZERO) > 0) {
+                    price = grossUnitPrice.divide(
+                            BigDecimal.ONE.add(taxRate.movePointLeft(2)), 4, RoundingMode.HALF_UP);
+                    diagnostics.add(ConversionDiagnostic.warning("EDIFACT_GROSS_PRICE_CONVERTED_TO_NET",
+                            "lineItems[" + id + "].unitPrice",
+                            "PRI+AAB gross unit price " + grossUnitPrice + " converted to net " + price
+                                    + " using the line tax rate " + taxRate + "%."));
+                } else if (net == null || qty == null) {
+                    price = grossUnitPrice;
+                    diagnostics.add(ConversionDiagnostic.warning("EDIFACT_GROSS_PRICE_TREATED_AS_NET",
+                            "lineItems[" + id + "].unitPrice",
+                            "PRI+AAB gross unit price " + grossUnitPrice
+                                    + " has no line tax rate to derive the net price; treated as net."));
+                }
+                // else: net line amount + quantity derive the net price below.
+            }
             if (net == null && price != null && qty != null) {
                 net = price.multiply(qty).setScale(2, RoundingMode.HALF_UP);
             }
@@ -780,7 +957,7 @@ public class UnEdifactInvoicCodec implements FormatCodec {
             return new LineItem(
                     id, CodecUtils.nonBlankOrDefault(name, "Item " + id), description,
                     qty, unitCode, price, BigDecimal.ONE, net,
-                    sellerId, buyerId, standardId, taxCategory, taxRate, List.of(), orderLineRef
+                    sellerId, buyerId, standardId, taxCategory, taxRate, allowances, orderLineRef
             );
         }
     }
