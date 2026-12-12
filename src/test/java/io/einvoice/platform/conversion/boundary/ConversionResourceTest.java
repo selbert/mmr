@@ -103,6 +103,7 @@ class ConversionResourceTest {
                 .body("outputText", containsString("SPC"))
                 .body("outputText", containsString("540.50"))
                 .body("outputBase64", notNullValue())
+                .body("errorCount", is(0))
                 .body("warningCount", greaterThanOrEqualTo(1));
     }
 

@@ -79,8 +79,17 @@ class ConversionMatrixTest {
         assertEquals(FormatId.UBL_ORDER, result.sourceFormat());
         assertEquals(FormatId.UBL_ORDER, result.targetFormat());
         assertEquals(DocumentType.ORDER, result.documentType());
-        assertTrue(result.verified(), "Order -> Order conversion should verify cleanly");
+        // Not fully verified: the sample line carries a standard item id whose
+        // scheme is not in the canonical model, so serialization invents
+        // schemeID 0160 (MISSING_VALUE_DEFAULTED). Output built on an invented
+        // default must not claim full verification, even though every checked
+        // attribute round-trips and there are no errors.
+        assertFalse(result.verified(),
+                "Order -> Order with a defaulted standard-item scheme must not claim full verification");
+        assertTrue(result.diagnostics().stream().anyMatch(d ->
+                "POST_CONVERSION_DEFAULTED_VALUES".equals(d.code())), result.diagnostics().toString());
         assertFalse(result.hasErrors());
+        assertEquals(0, result.errorCount());
 
         CanonicalOrder roundTripped = (CanonicalOrder) engine
                 .parseAndValidate(result.outputContent(), null, null, null).document();
@@ -147,14 +156,18 @@ class ConversionMatrixTest {
                 assertExtendedFieldsSurvive(sourceFormat, targetFormat, sourceCanonical, roundTripped,
                         result.diagnostics());
 
-                // verified=true must never coexist with LOSS_* warnings or
-                // post-conversion mismatches: lossy conversions (e.g. any
+                // verified=true must never coexist with ERROR diagnostics,
+                // invented defaults (MISSING_VALUE_DEFAULTED), LOSS_* warnings
+                // or post-conversion mismatches: lossy conversions (e.g. any
                 // QR-bill target) are explicitly not fully verified.
                 boolean lossy = result.diagnostics().stream()
                         .anyMatch(d -> d.code().startsWith("LOSS_"));
                 boolean mismatch = result.diagnostics().stream()
                         .anyMatch(d -> d.code().startsWith("POST_CONVERSION_"));
-                assertEquals(!lossy && !mismatch, result.verified(),
+                boolean defaulted = result.diagnostics().stream()
+                        .anyMatch(d -> "MISSING_VALUE_DEFAULTED".equals(d.code()));
+                assertEquals(!lossy && !mismatch && !defaulted && !result.hasErrors(),
+                        result.verified(),
                         "verified semantics mismatch for " + sourceFormat + " -> " + targetFormat
                                 + ": " + result.diagnostics());
                 if (targetFormat == FormatId.SWISS_QR_BILL && sourceFormat != FormatId.SWISS_QR_BILL) {
@@ -323,6 +336,29 @@ class ConversionMatrixTest {
                 assertEquals(s.sellerItemId(), o.sellerItemId(), "Seller item id mismatch for " + pair);
             }
         }
+    }
+
+    @Test
+    void bestEffortConversionWithErrorDiagnosticsIsNotVerified() throws IOException {
+        // Invalid IBAN checksum: strict mode blocks, best-effort converts, but
+        // the result must report verified=false with the ERRORs counted, never
+        // verified=true just because the (invalid) IBAN survived UBL -> CII.
+        String invalidIbanUbl = new String(readSample("/samples/sample-ubl-21.xml"),
+                java.nio.charset.StandardCharsets.UTF_8)
+                .replace("CH4431999123000889012", "CH4431999123000889013");
+        byte[] raw = invalidIbanUbl.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        ConversionResult result = engine.convert(raw, FormatId.ZUGFERD_CII, null, null, null, false);
+
+        assertTrue(result.diagnostics().stream().anyMatch(d ->
+                d.severity() == DiagnosticSeverity.ERROR
+                        && "INVALID_IBAN_CHECKSUM".equals(d.code())), result.diagnostics().toString());
+        assertTrue(result.hasErrors());
+        assertTrue(result.errorCount() >= 1);
+        assertFalse(result.verified(),
+                "Best-effort conversion with ERROR diagnostics must not claim full verification");
+        assertTrue(result.diagnostics().stream().anyMatch(d ->
+                "POST_CONVERSION_ERROR_DIAGNOSTICS".equals(d.code())), result.diagnostics().toString());
     }
 
     private void assertAmountEquals(BigDecimal expected, BigDecimal actual, String message) {
