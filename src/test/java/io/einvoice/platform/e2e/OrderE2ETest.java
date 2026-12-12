@@ -50,7 +50,7 @@ class OrderE2ETest {
                 .then()
                 .statusCode(200)
                 .body("detected", is(true))
-                .body("formatId", equalTo("UBL_ORDER"))
+                .body("format", equalTo("UBL_ORDER"))
                 .body("documentType", equalTo("ORDER"));
     }
 
