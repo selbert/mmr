@@ -179,8 +179,7 @@ public class ConversionResource {
                 .header("X-Detection-Confidence", String.format(java.util.Locale.ROOT, "%.2f", result.detectionConfidence()))
                 .header("X-Conversion-Verified", String.valueOf(result.verified()))
                 .header("X-Conversion-Warnings-Count", result.warningCount())
-                .header("X-Conversion-Errors-Count", result.diagnostics().stream()
-                        .filter(d -> d.severity() == DiagnosticSeverity.ERROR).count())
+                .header("X-Conversion-Errors-Count", result.errorCount())
                 .header("X-Conversion-Diagnostic-Codes", diagnosticCodesHeader(result.diagnostics()))
                 .build();
     }
@@ -285,6 +284,7 @@ public class ConversionResource {
                 new String(result.outputContent(), StandardCharsets.UTF_8),
                 Base64.getEncoder().encodeToString(result.outputContent()),
                 result.verified(),
+                result.errorCount(),
                 result.warningCount(),
                 result.diagnostics(),
                 result.canonicalDocument()

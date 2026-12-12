@@ -24,7 +24,11 @@ public record ConversionResult(
     }
 
     public boolean hasErrors() {
-        return diagnostics.stream().anyMatch(d -> d.severity() == DiagnosticSeverity.ERROR);
+        return errorCount() > 0;
+    }
+
+    public long errorCount() {
+        return diagnostics.stream().filter(d -> d.severity() == DiagnosticSeverity.ERROR).count();
     }
 
     public long warningCount() {

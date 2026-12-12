@@ -93,11 +93,13 @@ class FullMatrixE2ETest {
                         .extract().response();
 
                 // verified semantics: verified=true only for lossless conversions whose
-                // checked attributes all survived. A lossy pair (any LOSS_* warning,
-                // e.g. UBL -> ZUGFeRD/CII or anything -> Swiss QR-bill) must honestly
-                // report verified=false, never claim full verification.
+                // checked attributes all survived, with no ERROR diagnostics and no
+                // invented defaults (MISSING_VALUE_DEFAULTED). A lossy pair (any LOSS_*
+                // warning, e.g. UBL -> ZUGFeRD/CII or anything -> Swiss QR-bill) must
+                // honestly report verified=false, never claim full verification.
                 boolean headerVerified = Boolean.parseBoolean(convertResp.header("X-Conversion-Verified"));
                 long headerWarnings = Long.parseLong(convertResp.header("X-Conversion-Warnings-Count"));
+                long headerErrors = Long.parseLong(convertResp.header("X-Conversion-Errors-Count"));
                 JsonPath detailed = given()
                         .contentType(ContentType.JSON)
                         .body(new ConversionRequestDto(
@@ -111,7 +113,10 @@ class FullMatrixE2ETest {
                 boolean lossy = diagnosticCodes.stream().anyMatch(code -> code.startsWith("LOSS_"));
                 boolean postConversionIssue = diagnosticCodes.stream()
                         .anyMatch(code -> code.startsWith("POST_CONVERSION_"));
-                assertEquals(!lossy && !postConversionIssue, detailed.getBoolean("verified"),
+                boolean defaulted = diagnosticCodes.contains("MISSING_VALUE_DEFAULTED");
+                assertEquals(!lossy && !postConversionIssue && !defaulted
+                                && detailed.getLong("errorCount") == 0,
+                        detailed.getBoolean("verified"),
                         "verified semantics mismatch for " + sourceFormat + " -> " + targetFormat
                                 + ": " + diagnosticCodes);
                 assertEquals(detailed.getBoolean("verified"), headerVerified,
@@ -119,6 +124,9 @@ class FullMatrixE2ETest {
                                 + sourceFormat + " -> " + targetFormat);
                 assertEquals(detailed.getLong("warningCount"), headerWarnings,
                         "X-Conversion-Warnings-Count header disagrees with detailed response for "
+                                + sourceFormat + " -> " + targetFormat);
+                assertEquals(detailed.getLong("errorCount"), headerErrors,
+                        "X-Conversion-Errors-Count header disagrees with detailed response for "
                                 + sourceFormat + " -> " + targetFormat);
                 if (!headerVerified) {
                     assertTrue(headerWarnings >= 1,

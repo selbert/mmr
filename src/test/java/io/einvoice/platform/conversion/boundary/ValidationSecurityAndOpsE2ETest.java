@@ -97,8 +97,11 @@ class ValidationSecurityAndOpsE2ETest {
                 .body("sourceFormat", equalTo("UBL_21"))
                 .body("targetFormat", equalTo("YELLOWBILL_3"))
                 .body("verified", is(false))
+                // Detailed DTO counts ERRORs explicitly, and best-effort output
+                // built on ERROR diagnostics is never reported as verified.
+                .body("errorCount", greaterThanOrEqualTo(5))
                 .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH",
-                        "POST_CONVERSION_ATTRIBUTE_MISMATCH"));
+                        "POST_CONVERSION_ATTRIBUTE_MISMATCH", "POST_CONVERSION_ERROR_DIAGNOSTICS"));
 
         // Raw endpoint with explicit best-effort opt-in converts and surfaces
         // the diagnostic codes in response headers
@@ -110,7 +113,9 @@ class ValidationSecurityAndOpsE2ETest {
                 .when().post("/api/v1/documents/convert")
                 .then()
                 .statusCode(200)
-                .header("X-Conversion-Diagnostic-Codes", containsString("INVALID_IBAN_CHECKSUM"));
+                .header("X-Conversion-Verified", equalTo("false"))
+                .header("X-Conversion-Diagnostic-Codes", containsString("INVALID_IBAN_CHECKSUM"))
+                .header("X-Conversion-Diagnostic-Codes", containsString("POST_CONVERSION_ERROR_DIAGNOSTICS"));
 
         // Invoice with dueDate < issueDate, invalid ISO country code XX, and duplicate line IDs -> 422 VALIDATION_FAILED
         String badAttributesUbl = new String(readSample("/samples/sample-ubl-21.xml"), java.nio.charset.StandardCharsets.UTF_8)

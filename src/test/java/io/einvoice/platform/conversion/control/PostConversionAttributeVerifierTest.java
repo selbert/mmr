@@ -228,6 +228,62 @@ class PostConversionAttributeVerifierTest {
     }
 
     @Test
+    void errorDiagnosticsMeanNotVerified() {
+        // Best-effort conversion (failOnValidationError=false) proceeds despite
+        // ERRORs; the output must not then claim full verification just because
+        // the checked attributes survived (e.g. invalid-IBAN UBL -> CII).
+        var src = invoice("108.10", "100.00", "1");
+        var outcome = verifier.verify(src, new byte[0], stubCodec(invoice("108.10", "100.00", "1")),
+                List.of(ConversionDiagnostic.error("INVALID_IBAN_CHECKSUM",
+                                "paymentMeans.bankAccount.iban", "bad checksum"),
+                        ConversionDiagnostic.error("INVALID_IBAN_CHECKSUM",
+                                "paymentMeans.bankAccount.iban", "bad checksum"),
+                        ConversionDiagnostic.error("LINE_TOTAL_MISMATCH", "lineItems[0]", "mismatch")));
+        assertFalse(outcome.verified());
+        assertTrue(outcome.diagnostics().stream().anyMatch(d ->
+                d.code().equals("POST_CONVERSION_ERROR_DIAGNOSTICS")
+                        && d.message().contains("3 ERROR")
+                        && d.message().contains("INVALID_IBAN_CHECKSUM")
+                        && d.message().contains("LINE_TOTAL_MISMATCH")), outcome.diagnostics().toString());
+    }
+
+    @Test
+    void defaultedValuesMeanNotVerified() {
+        // Invented defaults (MISSING_VALUE_DEFAULTED) mean part of the output was
+        // fabricated, not carried over: not fully verified, whether the default
+        // was announced during conversion or only surfaces on re-parse.
+        var src = invoice("108.10", "100.00", "1");
+        var conversionDefaulted = verifier.verify(src, new byte[0],
+                stubCodec(invoice("108.10", "100.00", "1")),
+                List.of(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                        "lineItems[0].standardItemId", "schemeID defaulted to 0160")));
+        assertFalse(conversionDefaulted.verified());
+        assertTrue(conversionDefaulted.diagnostics().stream().anyMatch(d ->
+                d.code().equals("POST_CONVERSION_DEFAULTED_VALUES")
+                        && d.message().contains("lineItems[0].standardItemId")),
+                conversionDefaulted.diagnostics().toString());
+
+        var reparseDefaulted = verifier.verify(src, new byte[0],
+                stubCodec(invoice("108.10", "100.00", "1"),
+                        List.of(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                                "documentNumber", "invented on re-parse"))));
+        assertFalse(reparseDefaulted.verified());
+        assertTrue(reparseDefaulted.diagnostics().stream().anyMatch(d ->
+                d.code().equals("POST_CONVERSION_DEFAULTED_VALUES")
+                        && d.message().contains("documentNumber")),
+                reparseDefaulted.diagnostics().toString());
+    }
+
+    @Test
+    void unrelatedWarningsDoNotBlockVerification() {
+        var src = invoice("108.10", "100.00", "1");
+        var outcome = verifier.verify(src, new byte[0], stubCodec(invoice("108.10", "100.00", "1")),
+                List.of(ConversionDiagnostic.info("SYNTHESIZED_SUMMARY_LINE", "lineItems", "info"),
+                        ConversionDiagnostic.warning("SOME_OTHER_WARNING", "$", "warning")));
+        assertTrue(outcome.verified(), outcome.diagnostics().toString());
+    }
+
+    @Test
     void reparseErrorsMeanNotVerified() {
         var src = invoice("108.10", "100.00", "1");
         var outcome = verifier.verify(src, new byte[0],

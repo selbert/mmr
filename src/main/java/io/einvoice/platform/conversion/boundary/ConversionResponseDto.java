@@ -17,6 +17,7 @@ public record ConversionResponseDto(
         String outputText,
         String outputBase64,
         boolean verified,
+        long errorCount,
         long warningCount,
         List<ConversionDiagnostic> diagnostics,
         BusinessDocument canonicalDocument

@@ -33,10 +33,15 @@ import java.util.function.Function;
  * same type with every checked attribute matching, no ERROR diagnostics on re-parse, and no
  * {@code LOSS_*} warnings anywhere in the conversion: a lossy conversion is never reported
  * as fully verified, it is {@code verified=false} with a
- * {@code POST_CONVERSION_LOSSY_CONVERSION} diagnostic naming the loss codes. Output that
- * re-parses to nothing, or to the wrong document type, is reported as not verified instead
- * of silently passing because there was nothing to compare (previously the case for orders
- * and null documents).</p>
+ * {@code POST_CONVERSION_LOSSY_CONVERSION} diagnostic naming the loss codes. The same holds
+ * for best-effort conversions that proceeded despite ERROR diagnostics
+ * ({@code POST_CONVERSION_ERROR_DIAGNOSTICS}) and for conversions that invented default
+ * values for missing fields, announced as {@code MISSING_VALUE_DEFAULTED} during parsing,
+ * serialization or re-parsing ({@code POST_CONVERSION_DEFAULTED_VALUES}): output built on
+ * invalid or invented data is never claimed as fully verified, even where the checked
+ * attributes happen to match. Output that re-parses to nothing, or to the wrong document
+ * type, is reported as not verified instead of silently passing because there was nothing
+ * to compare (previously the case for orders and null documents).</p>
  *
  * <p>Checked attributes include the payment fields (IBAN, payment reference and its type,
  * payment-means code) and dates/payment terms (issue date, due date, terms due date, net
@@ -62,10 +67,12 @@ public class PostConversionAttributeVerifier {
     }
 
     /**
-     * @param conversionDiagnostics diagnostics already emitted by parsing, loss analysis and
-     *                              serialization; any {@code LOSS_*} warning among them makes
-     *                              the outcome not verified (partial fidelity, explicitly
-     *                              reported instead of claimed as full verification)
+     * @param conversionDiagnostics diagnostics already emitted by parsing, validation, loss
+     *                              analysis and serialization; any ERROR diagnostic,
+     *                              {@code LOSS_*} warning or {@code MISSING_VALUE_DEFAULTED}
+     *                              warning among them makes the outcome not verified (partial
+     *                              fidelity, explicitly reported instead of claimed as full
+     *                              verification)
      */
     public VerificationOutcome verify(BusinessDocument source, byte[] serializedBytes, FormatCodec targetCodec,
                                       List<ConversionDiagnostic> conversionDiagnostics) {
@@ -113,19 +120,75 @@ public class PostConversionAttributeVerifier {
                             + " instead of " + source.getClass().getSimpleName() + "."));
             return new VerificationOutcome(false, diagnostics);
         }
-        if (conversionDiagnostics != null) {
-            String lossCodes = conversionDiagnostics.stream()
-                    .filter(diag -> diag.code() != null && diag.code().startsWith("LOSS_"))
+        foldConversionDiagnostics(conversionDiagnostics,
+                reparsed.diagnostics() != null ? reparsed.diagnostics() : List.of(), diagnostics);
+        return new VerificationOutcome(diagnostics.isEmpty(), diagnostics);
+    }
+
+    /**
+     * Folds diagnostics that already disqualify full verification into explicit
+     * {@code POST_CONVERSION_*} warnings, so {@code verified=false} always comes with a
+     * stated reason: ERROR diagnostics the conversion proceeded despite (best-effort mode),
+     * invented defaults for missing values ({@code MISSING_VALUE_DEFAULTED}, whether
+     * announced during the conversion or only when re-parsing the output), and
+     * {@code LOSS_*} warnings for fields the target format cannot carry.
+     */
+    private void foldConversionDiagnostics(List<ConversionDiagnostic> conversionDiagnostics,
+                                           List<ConversionDiagnostic> reparseDiagnostics,
+                                           List<ConversionDiagnostic> diagnostics) {
+        List<ConversionDiagnostic> conversion = conversionDiagnostics != null
+                ? conversionDiagnostics : List.of();
+
+        List<ConversionDiagnostic> errors = conversion.stream()
+                .filter(diag -> diag.severity() == DiagnosticSeverity.ERROR)
+                .toList();
+        if (!errors.isEmpty()) {
+            String errorCodes = errors.stream()
                     .map(ConversionDiagnostic::code)
                     .distinct()
                     .collect(Collectors.joining(", "));
-            if (!lossCodes.isEmpty()) {
-                diagnostics.add(ConversionDiagnostic.warning("POST_CONVERSION_LOSSY_CONVERSION", "$",
-                        "Conversion is lossy (" + lossCodes + "), so the output is not fully verified "
-                                + "even where the checked attributes match."));
-            }
+            diagnostics.add(ConversionDiagnostic.warning("POST_CONVERSION_ERROR_DIAGNOSTICS", "$",
+                    "Conversion proceeded despite " + errors.size() + " ERROR diagnostic(s) ("
+                            + errorCodes + "), so the output is not fully verified even where "
+                            + "the checked attributes match."));
         }
-        return new VerificationOutcome(diagnostics.isEmpty(), diagnostics);
+
+        List<String> defaultedPaths = new ArrayList<>();
+        conversion.stream()
+                .filter(diag -> "MISSING_VALUE_DEFAULTED".equals(diag.code()))
+                .map(ConversionDiagnostic::fieldPath)
+                .forEach(path -> {
+                    if (!defaultedPaths.contains(path)) {
+                        defaultedPaths.add(path);
+                    }
+                });
+        reparseDiagnostics.stream()
+                .filter(diag -> "MISSING_VALUE_DEFAULTED".equals(diag.code()))
+                .map(ConversionDiagnostic::fieldPath)
+                .forEach(path -> {
+                    if (!defaultedPaths.contains(path)) {
+                        defaultedPaths.add(path);
+                    }
+                });
+        if (!defaultedPaths.isEmpty()) {
+            String paths = defaultedPaths.stream().limit(8).collect(Collectors.joining(", "))
+                    + (defaultedPaths.size() > 8 ? ", ..." : "");
+            diagnostics.add(ConversionDiagnostic.warning("POST_CONVERSION_DEFAULTED_VALUES", "$",
+                    "Conversion invented default value(s) for missing field(s) (" + paths
+                            + ") [MISSING_VALUE_DEFAULTED], so the output is not fully verified "
+                            + "even where the checked attributes match."));
+        }
+
+        String lossCodes = conversion.stream()
+                .filter(diag -> diag.code() != null && diag.code().startsWith("LOSS_"))
+                .map(ConversionDiagnostic::code)
+                .distinct()
+                .collect(Collectors.joining(", "));
+        if (!lossCodes.isEmpty()) {
+            diagnostics.add(ConversionDiagnostic.warning("POST_CONVERSION_LOSSY_CONVERSION", "$",
+                    "Conversion is lossy (" + lossCodes + "), so the output is not fully verified "
+                            + "even where the checked attributes match."));
+        }
     }
 
     private void verifyInvoice(CanonicalInvoice src, CanonicalInvoice out,
