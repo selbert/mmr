@@ -99,8 +99,10 @@ public class ConversionEngine {
         } catch (ConversionException ce) {
             throw ce;
         } catch (Exception e) {
+            // Do not embed e.getMessage(): parser messages are not curated
+            // for clients and may leak internals. Cause kept for logging.
             throw new ConversionException(422, "PARSE_ERROR",
-                    "Failed to parse input as " + sourceFormat + ": " + e.getMessage(), diagnostics, e);
+                    "Failed to parse input as " + sourceFormat, diagnostics, e);
         }
 
         diagnostics.addAll(parseResult.diagnostics());
@@ -160,7 +162,7 @@ public class ConversionEngine {
             throw ce;
         } catch (Exception e) {
             throw new ConversionException(500, "SERIALIZATION_ERROR",
-                    "Failed to serialize document into " + targetFormat + ": " + e.getMessage(), allDiagnostics, e);
+                    "Failed to serialize document into " + targetFormat, allDiagnostics, e);
         }
         allDiagnostics.addAll(serialized.diagnostics());
 

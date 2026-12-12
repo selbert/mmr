@@ -20,7 +20,6 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
-import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
@@ -82,8 +81,11 @@ class ValidationSecurityAndOpsE2ETest {
                 .body("diagnostics.code", hasItems("INVALID_CURRENCY", "INVALID_IBAN_CHECKSUM", "INVALID_QRR_CHECKSUM"));
 
         // Detailed JSON endpoint with failOnValidationError=false allows best-effort conversion while surfacing diagnostics.
-        // verified must be false: the conversion is lossy / attributes do not all survive
-        // (POST_CONVERSION_* diagnostic), so it must not claim full verification.
+        // verified=false is correct here, not a regression: the fixture declares a tax total of
+        // 50.00 while its only tax subtotal is 10.00, and serialization writes the breakdown sum
+        // (BR-CO-14), so post-conversion verification rightly reports the tax-total mismatch
+        // (POST_CONVERSION_ATTRIBUTE_MISMATCH) instead of claiming the broken attributes were
+        // preserved; a lossy conversion must not claim full verification.
         String invalidXml = new String(invalidUbl, java.nio.charset.StandardCharsets.UTF_8);
         given()
                 .contentType(ContentType.JSON)
@@ -94,8 +96,8 @@ class ValidationSecurityAndOpsE2ETest {
                 .body("sourceFormat", equalTo("UBL_21"))
                 .body("targetFormat", equalTo("YELLOWBILL_3"))
                 .body("verified", is(false))
-                .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH"))
-                .body("diagnostics.code", hasItem(startsWith("POST_CONVERSION_")));
+                .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH",
+                        "POST_CONVERSION_ATTRIBUTE_MISMATCH"));
 
         // Invoice with dueDate < issueDate, invalid ISO country code XX, and duplicate line IDs -> 422 VALIDATION_FAILED
         String badAttributesUbl = new String(readSample("/samples/sample-ubl-21.xml"), java.nio.charset.StandardCharsets.UTF_8)
@@ -367,6 +369,41 @@ class ValidationSecurityAndOpsE2ETest {
                 .then()
                 .statusCode(200)
                 .body("status", equalTo("UP"));
+    }
+
+    @Test
+    void frameworkErrorsKeepTheirStatusInsteadOfBecoming500() {
+        // Unknown path -> 404 NOT_FOUND, structured error body
+        given()
+                .when().get("/api/v1/documents/no-such-resource")
+                .then()
+                .statusCode(404)
+                .body("errorCode", equalTo("NOT_FOUND"));
+
+        // Wrong method on an existing resource -> 405 METHOD_NOT_ALLOWED
+        given()
+                .when().get("/api/v1/documents/convert")
+                .then()
+                .statusCode(405)
+                .body("errorCode", equalTo("METHOD_NOT_ALLOWED"));
+
+        // Unsupported media type on the JSON endpoint -> 415
+        given()
+                .contentType(ContentType.TEXT)
+                .body("not json")
+                .when().post("/api/v1/documents/convert/detailed")
+                .then()
+                .statusCode(415)
+                .body("errorCode", equalTo("UNSUPPORTED_MEDIA_TYPE"));
+
+        // Malformed JSON -> 400, never 500, no parser internals in message
+        given()
+                .contentType(ContentType.JSON)
+                .body("{not-json")
+                .when().post("/api/v1/documents/convert/detailed")
+                .then()
+                .statusCode(400)
+                .body("errorCode", equalTo("INVALID_REQUEST"));
     }
 
     private byte[] readSample(String path) throws IOException {
