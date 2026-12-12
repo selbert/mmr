@@ -139,7 +139,7 @@ jobs:
               docker logs mmr-native || true
               exit 1
             fi
-            if curl -sf http://localhost:8080/q/health | grep -q '"status":"UP"'; then
+            if curl -sf http://localhost:8080/q/health | grep -Eq '"status": *"UP"'; then
               healthy="yes"
               break
             fi
