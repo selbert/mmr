@@ -174,7 +174,26 @@ public class SwissQrBillCodec implements FormatCodec {
             Integer netDays = parseSwicoNetDays(termsCode);
             LocalDate due = (issueDate != null && netDays != null) ? issueDate.plusDays(netDays) : null;
             builder.dueDate(due);
-            builder.paymentTerms(new PaymentTerms("Swico S1 terms: " + termsCode, due, netDays, null, null));
+            // A non-zero "<percent>:<days>" segment is a cash discount, e.g.
+            // the "2:10" in "2:10;0:30"; carry it instead of dropping it.
+            BigDecimal discountPercent = null;
+            Integer discountDays = null;
+            for (String part : termsCode.split(";")) {
+                String[] kv = part.split(":");
+                if (kv.length == 2) {
+                    BigDecimal pct = CodecUtils.parseDecimal(kv[0].trim());
+                    if (pct != null && pct.compareTo(BigDecimal.ZERO) > 0) {
+                        try {
+                            discountPercent = pct;
+                            discountDays = Integer.parseInt(kv[1].trim());
+                        } catch (NumberFormatException ignored) {
+                            discountPercent = null;
+                        }
+                    }
+                }
+            }
+            builder.paymentTerms(new PaymentTerms("Swico S1 terms: " + termsCode, due, netDays,
+                    discountPercent, discountDays));
         }
 
         if (swico.isEmpty()) {
@@ -369,11 +388,63 @@ public class SwissQrBillCodec implements FormatCodec {
             CodecUtils.warnDefaultedNumericValue(diagnostics, null, "taxSubtotals[0].ratePercent",
                     "omitted from Swico S1 field 32 rather than written as an invented 0 tax rate");
         }
-        if (invoice.issueDate() != null && invoice.dueDate() != null) {
-            long days = java.time.temporal.ChronoUnit.DAYS.between(invoice.issueDate(), invoice.dueDate());
-            if (days >= 0 && days <= 999) {
-                swico.put("40", "0:" + days);
+        // Swico field 40 carries payment terms as "[<discount%>:<discountDays>;]0:<netDays>".
+        // Derive net days from paymentTerms when the header due date is absent
+        // (and vice versa), and warn about anything that cannot be carried
+        // instead of dropping it silently.
+        PaymentTerms terms = invoice.paymentTerms();
+        LocalDate termsDueDate = invoice.dueDate() != null ? invoice.dueDate()
+                : (terms != null ? terms.dueDate() : null);
+        Integer netDays = terms != null ? terms.netDays() : null;
+        if (netDays == null) {
+            netDays = CodecUtils.netDaysBetween(invoice.issueDate(), termsDueDate);
+        }
+        if (netDays != null && netDays >= 0 && netDays <= 999) {
+            StringBuilder termsCode = new StringBuilder();
+            if (terms != null && terms.discountPercent() != null && terms.discountDays() != null) {
+                termsCode.append(terms.discountPercent().stripTrailingZeros().toPlainString())
+                        .append(':').append(terms.discountDays()).append(';');
+            } else if (terms != null && (terms.discountPercent() != null || terms.discountDays() != null)) {
+                // Swico needs percent and days together; half a discount
+                // cannot be represented.
+                if (terms.discountPercent() != null) {
+                    diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DISCOUNT",
+                            "paymentTerms.discountPercent",
+                            "Swiss QR-bill Swico S1 field 40 carries a cash discount only as "
+                                    + "percent and days together; " + terms.discountPercent()
+                                    + "% discount without discount days will be omitted."));
+                }
+                if (terms.discountDays() != null) {
+                    diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DISCOUNT",
+                            "paymentTerms.discountDays",
+                            "Swiss QR-bill Swico S1 field 40 carries a cash discount only as "
+                                    + "percent and days together; " + terms.discountDays()
+                                    + " discount day(s) without a discount percent will be omitted."));
+                }
             }
+            swico.put("40", termsCode.append("0:").append(netDays).toString());
+        } else {
+            if (termsDueDate != null) {
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DUE_DATE",
+                        "paymentTerms.dueDate",
+                        "Swiss QR-bill Swico S1 field 40 carries net days, not a due date; due date "
+                                + termsDueDate + " could not be converted to net days "
+                                + "(missing issue date or out of range) and will be omitted."));
+            }
+            if (terms != null && terms.netDays() != null) {
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_NET_DAYS",
+                        "paymentTerms.netDays",
+                        "Swiss QR-bill Swico S1 field 40 cannot carry " + terms.netDays()
+                                + " net day(s) (outside 0-999); they will be omitted."));
+            }
+            CodecUtils.warnIfPaymentTermsDiscountUnsupported(invoice, diagnostics, "Swiss QR-bill");
+        }
+        if (terms != null && terms.description() != null && !terms.description().isBlank()
+                && !terms.description().startsWith("Swico S1 terms:")) {
+            diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DESCRIPTION",
+                    "paymentTerms.description",
+                    "Swiss QR-bill Swico S1 field 40 carries structured terms only; the payment-terms "
+                            + "description will be omitted."));
         }
         List<String> droppedSwicoSegments = new ArrayList<>();
         String billingInfo = SwissQrReferenceUtils.buildSwicoS1(swico, droppedSwicoSegments);

@@ -4,6 +4,7 @@ import io.einvoice.platform.documents.entity.AllowanceCharge;
 import io.einvoice.platform.documents.entity.CanonicalInvoice;
 import io.einvoice.platform.documents.entity.LineItem;
 import io.einvoice.platform.documents.entity.MonetaryTotals;
+import io.einvoice.platform.documents.entity.PaymentTerms;
 import io.einvoice.platform.documents.entity.TaxCategory;
 import io.einvoice.platform.documents.entity.TaxSubtotal;
 import io.einvoice.platform.conversion.entity.ConversionDiagnostic;
@@ -240,6 +241,54 @@ public final class CodecUtils {
                                 + targetFormat + " and will not be written."));
             }
         }
+    }
+
+    /**
+     * Warns when a cash discount cannot be expressed by a target format, so it
+     * is not dropped silently. Formats that carry discount percent/days
+     * (UBL, SAP IDoc, Swiss QR-bill via Swico S1 field 40) do not call this.
+     */
+    public static void warnIfPaymentTermsDiscountUnsupported(CanonicalInvoice invoice,
+                                                             List<ConversionDiagnostic> diagnostics,
+                                                             String targetFormat) {
+        PaymentTerms terms = invoice.paymentTerms();
+        if (terms == null) {
+            return;
+        }
+        if (terms.discountPercent() != null) {
+            diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DISCOUNT",
+                    "paymentTerms.discountPercent",
+                    targetFormat + " payment terms do not carry a cash-discount percentage; "
+                            + terms.discountPercent() + "% discount will be omitted."));
+        }
+        if (terms.discountDays() != null) {
+            diagnostics.add(ConversionDiagnostic.warning("LOSS_PAYMENT_TERMS_DISCOUNT",
+                    "paymentTerms.discountDays",
+                    targetFormat + " payment terms do not carry a cash-discount period; "
+                            + terms.discountDays() + " discount day(s) will be omitted."));
+        }
+    }
+
+    /**
+     * Effective due date for serialization: header due date wins, then the
+     * payment-terms due date, then issue date + net days when only the day
+     * count is known (it round-trips back into netDays on parse).
+     */
+    public static LocalDate effectiveDueDate(CanonicalInvoice invoice, LocalDate issueDate) {
+        if (invoice.dueDate() != null) {
+            return invoice.dueDate();
+        }
+        PaymentTerms terms = invoice.paymentTerms();
+        if (terms == null) {
+            return null;
+        }
+        if (terms.dueDate() != null) {
+            return terms.dueDate();
+        }
+        if (terms.netDays() != null && issueDate != null) {
+            return issueDate.plusDays(terms.netDays());
+        }
+        return null;
     }
 
     private static boolean payableAmountIsDerivable(CanonicalInvoice invoice) {
