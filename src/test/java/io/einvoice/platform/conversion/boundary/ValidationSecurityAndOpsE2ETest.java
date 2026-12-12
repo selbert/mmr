@@ -284,6 +284,31 @@ class ValidationSecurityAndOpsE2ETest {
                 .then()
                 .statusCode(413)
                 .body("errorCode", equalTo("PAYLOAD_TOO_LARGE"));
+
+        // Parse and validate endpoints enforce the same limit
+        given()
+                .contentType("application/xml")
+                .body(oversized)
+                .when().post("/api/v1/documents/parse")
+                .then()
+                .statusCode(413)
+                .body("errorCode", equalTo("PAYLOAD_TOO_LARGE"));
+        given()
+                .contentType("application/xml")
+                .body(oversized)
+                .when().post("/api/v1/documents/validate")
+                .then()
+                .statusCode(413)
+                .body("errorCode", equalTo("PAYLOAD_TOO_LARGE"));
+
+        // Multipart upload: rejected from the reported file size
+        given()
+                .multiPart("file", "oversized.xml", oversized, "application/xml")
+                .multiPart("targetFormat", "YELLOWBILL_3")
+                .when().post("/api/v1/documents/convert/upload")
+                .then()
+                .statusCode(413)
+                .body("errorCode", equalTo("PAYLOAD_TOO_LARGE"));
     }
 
     @Test
