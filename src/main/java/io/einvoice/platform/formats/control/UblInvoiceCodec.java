@@ -129,10 +129,15 @@ public class UblInvoiceCodec implements FormatCodec {
         builder.taxPointDate(CodecUtils.parseFlexibleDate(XmlHelper.text(root, "TaxPointDate")));
 
         String typeCodeStr = XmlHelper.text(root, isCreditNote ? "CreditNoteTypeCode" : "InvoiceTypeCode");
-        builder.typeCode(typeCodeStr != null ? InvoiceTypeCode.fromUnCode(typeCodeStr)
-                : (isCreditNote ? InvoiceTypeCode.CREDIT_NOTE : InvoiceTypeCode.COMMERCIAL_INVOICE));
+        // A CreditNote root already identifies the type; a missing/unknown code otherwise
+        // defaults to 380 only with a warning (never silently).
+        builder.typeCode(typeCodeStr != null ? CodecUtils.parseTypeCode(typeCodeStr, diagnostics)
+                : (isCreditNote ? InvoiceTypeCode.CREDIT_NOTE
+                        : CodecUtils.parseTypeCode(null, diagnostics)));
 
-        builder.currencyCode(CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "DocumentCurrencyCode"), "CHF"));
+        String rawCurrency = XmlHelper.text(root, "DocumentCurrencyCode");
+        CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"CHF\"");
+        builder.currencyCode(CodecUtils.nonBlankOrDefault(rawCurrency, "CHF"));
         builder.buyerReference(XmlHelper.text(root, "BuyerReference"));
         builder.orderReference(XmlHelper.text(root, "OrderReference", "ID"));
         builder.contractReference(XmlHelper.text(root, "ContractDocumentReference", "ID"));
@@ -209,8 +214,9 @@ public class UblInvoiceCodec implements FormatCodec {
             }
         }
 
+        int allowanceIdx = 0;
         for (Element acEl : XmlHelper.children(root, "AllowanceCharge")) {
-            builder.addAllowanceCharge(parseAllowanceCharge(acEl));
+            builder.addAllowanceCharge(parseAllowanceCharge(acEl, diagnostics, allowanceIdx++));
         }
 
         BigDecimal taxTotalAmount = null;
@@ -219,11 +225,13 @@ public class UblInvoiceCodec implements FormatCodec {
             if (tt != null && taxTotalAmount == null) {
                 taxTotalAmount = tt;
             }
+            int subtotalIdx = 0;
             for (Element subEl : XmlHelper.children(taxTotalEl, "TaxSubtotal")) {
                 BigDecimal taxable = CodecUtils.parseDecimal(XmlHelper.text(subEl, "TaxableAmount"));
                 BigDecimal taxAmt = CodecUtils.parseDecimal(XmlHelper.text(subEl, "TaxAmount"));
                 Element catEl = XmlHelper.firstChild(subEl, "TaxCategory");
-                TaxCategory cat = TaxCategory.fromCode(XmlHelper.text(catEl, "ID"));
+                TaxCategory cat = CodecUtils.parseTaxCategory(XmlHelper.text(catEl, "ID"), diagnostics,
+                        "taxSubtotals[" + subtotalIdx++ + "].category");
                 BigDecimal rate = CodecUtils.parseDecimal(XmlHelper.text(catEl, "Percent"));
                 String reason = XmlHelper.text(catEl, "TaxExemptionReason");
                 builder.addTaxSubtotal(new TaxSubtotal(taxable, taxAmt, cat, rate, reason));
@@ -247,8 +255,9 @@ public class UblInvoiceCodec implements FormatCodec {
 
         String lineTag = isCreditNote ? "CreditNoteLine" : "InvoiceLine";
         String qtyTag = isCreditNote ? "CreditedQuantity" : "InvoicedQuantity";
+        int lineIdx = 0;
         for (Element lineEl : XmlHelper.children(root, lineTag)) {
-            builder.addLineItem(parseLineItem(lineEl, qtyTag));
+            builder.addLineItem(parseLineItem(lineEl, qtyTag, diagnostics, lineIdx++));
         }
 
         String version = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "UBLVersionID"), "2.1");
@@ -263,7 +272,7 @@ public class UblInvoiceCodec implements FormatCodec {
             throw new IllegalArgumentException("UBL 2.1 codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
-        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "CHF");
         CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "UBL 2.1");
         boolean isCreditNote = invoice.typeCode() == InvoiceTypeCode.CREDIT_NOTE;
         String rootNs = isCreditNote ? NS_CREDIT_NOTE : NS_INVOICE;
@@ -403,12 +412,13 @@ public class UblInvoiceCodec implements FormatCodec {
         BigDecimal taxTotal = CodecUtils.effectiveTaxTotalAmount(invoice);
         Element taxTotalEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:TaxTotal");
         appendCurrencyAmount(doc, taxTotalEl, "cbc:TaxAmount", taxTotal, currency);
-        for (TaxSubtotal ts : taxSubtotals) {
+        for (int i = 0; i < taxSubtotals.size(); i++) {
+            TaxSubtotal ts = taxSubtotals.get(i);
             Element subEl = XmlHelper.appendEmptyNS(doc, taxTotalEl, NS_CAC, "cac:TaxSubtotal");
             appendCurrencyAmount(doc, subEl, "cbc:TaxableAmount", ts.taxableAmount(), currency);
             appendCurrencyAmount(doc, subEl, "cbc:TaxAmount", ts.taxAmount(), currency);
             Element catEl = XmlHelper.appendEmptyNS(doc, subEl, NS_CAC, "cac:TaxCategory");
-            XmlHelper.appendNS(doc, catEl, NS_CBC, "cbc:ID", ts.category().code());
+            XmlHelper.appendNS(doc, catEl, NS_CBC, "cbc:ID", CodecUtils.taxCategoryCodeOrDefault(ts, diagnostics, i));
             if (ts.ratePercent() != null) {
                 XmlHelper.appendNS(doc, catEl, NS_CBC, "cbc:Percent", CodecUtils.formatRate(ts.ratePercent()));
             }
@@ -448,7 +458,8 @@ public class UblInvoiceCodec implements FormatCodec {
         String lineTag = isCreditNote ? "cac:CreditNoteLine" : "cac:InvoiceLine";
         String qtyTag = isCreditNote ? "cbc:CreditedQuantity" : "cbc:InvoicedQuantity";
         int idx = 1;
-        for (LineItem item : lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            LineItem item = lines.get(i);
             Element lineEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, lineTag);
             XmlHelper.appendNS(doc, lineEl, NS_CBC, "cbc:ID", CodecUtils.nonBlankOrDefault(item.id(), String.valueOf(idx++)));
             Element qtyEl = XmlHelper.appendNS(doc, lineEl, NS_CBC, qtyTag, CodecUtils.formatQuantity(item.quantity()));
@@ -474,6 +485,12 @@ public class UblInvoiceCodec implements FormatCodec {
                 XmlHelper.appendNS(doc, sid, NS_CBC, "cbc:ID", item.sellerItemId());
             }
             if (item.standardItemId() != null) {
+                // The canonical model carries no scheme for the standard item id,
+                // so schemeID 0160 (GTIN) is assumed here; warn instead of inventing silently.
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                        "lineItems[" + i + "].standardItemId",
+                        "lineItems[" + i + "].standardItemId has no scheme in the canonical model; "
+                                + "schemeID will be defaulted to \"0160\" (GTIN)."));
                 Element std = XmlHelper.appendEmptyNS(doc, itemEl, NS_CAC, "cac:StandardItemIdentification");
                 Element idEl = XmlHelper.appendNS(doc, std, NS_CBC, "cbc:ID", item.standardItemId());
                 if (idEl != null) {
@@ -547,7 +564,7 @@ public class UblInvoiceCodec implements FormatCodec {
         );
     }
 
-    private AllowanceCharge parseAllowanceCharge(Element el) {
+    private AllowanceCharge parseAllowanceCharge(Element el, List<ConversionDiagnostic> diagnostics, int index) {
         boolean charge = Boolean.parseBoolean(CodecUtils.nonBlankOrDefault(XmlHelper.text(el, "ChargeIndicator"), "false"));
         Element taxCatEl = XmlHelper.firstChild(el, "TaxCategory");
         return new AllowanceCharge(
@@ -557,12 +574,13 @@ public class UblInvoiceCodec implements FormatCodec {
                 CodecUtils.parseDecimal(XmlHelper.text(el, "Amount")),
                 CodecUtils.parseDecimal(XmlHelper.text(el, "BaseAmount")),
                 CodecUtils.parseDecimal(XmlHelper.text(el, "MultiplierFactorNumeric")),
-                TaxCategory.fromCode(XmlHelper.text(taxCatEl, "ID")),
+                CodecUtils.parseTaxCategory(XmlHelper.text(taxCatEl, "ID"), diagnostics,
+                        "allowancesCharges[" + index + "].taxCategory"),
                 CodecUtils.parseDecimal(XmlHelper.text(taxCatEl, "Percent"))
         );
     }
 
-    private LineItem parseLineItem(Element lineEl, String qtyTag) {
+    private LineItem parseLineItem(Element lineEl, String qtyTag, List<ConversionDiagnostic> diagnostics, int index) {
         String id = XmlHelper.text(lineEl, "ID");
         Element qtyEl = XmlHelper.firstChild(lineEl, qtyTag);
         BigDecimal qty = CodecUtils.parseDecimal(XmlHelper.text(qtyEl));
@@ -577,7 +595,8 @@ public class UblInvoiceCodec implements FormatCodec {
         String sellerId = XmlHelper.text(itemEl, "SellersItemIdentification", "ID");
         String stdId = XmlHelper.text(itemEl, "StandardItemIdentification", "ID");
         Element taxCatEl = XmlHelper.firstChild(itemEl, "ClassifiedTaxCategory");
-        TaxCategory taxCat = TaxCategory.fromCode(XmlHelper.text(taxCatEl, "ID"));
+        TaxCategory taxCat = CodecUtils.parseTaxCategory(XmlHelper.text(taxCatEl, "ID"), diagnostics,
+                "lineItems[" + index + "].taxCategory");
         BigDecimal taxRate = CodecUtils.parseDecimal(XmlHelper.text(taxCatEl, "Percent"));
 
         Element priceEl = XmlHelper.firstChild(lineEl, "Price");

@@ -123,17 +123,22 @@ public class ZugferdCiiCodec implements FormatCodec {
         Element exDoc = XmlHelper.firstChild(root, "ExchangedDocument");
         if (exDoc != null) {
             builder.documentNumber(XmlHelper.text(exDoc, "ID"));
-            builder.typeCode(InvoiceTypeCode.fromUnCode(XmlHelper.text(exDoc, "TypeCode")));
+            builder.typeCode(CodecUtils.parseTypeCode(XmlHelper.text(exDoc, "TypeCode"), diagnostics));
             builder.issueDate(CodecUtils.parseFlexibleDate(XmlHelper.text(exDoc, "IssueDateTime", "DateTimeString")));
             for (Element noteEl : XmlHelper.children(exDoc, "IncludedNote")) {
                 builder.addNote(XmlHelper.text(noteEl, "Content"));
             }
         }
 
+        if (exDoc == null) {
+            builder.typeCode(CodecUtils.parseTypeCode(null, diagnostics));
+        }
+
         Element tx = XmlHelper.firstChild(root, "SupplyChainTradeTransaction");
         if (tx != null) {
+            int lineIdx = 0;
             for (Element lineEl : XmlHelper.children(tx, "IncludedSupplyChainTradeLineItem")) {
-                builder.addLineItem(parseLineItem(lineEl));
+                builder.addLineItem(parseLineItem(lineEl, diagnostics, lineIdx++));
             }
 
             Element agr = XmlHelper.firstChild(tx, "ApplicableHeaderTradeAgreement");
@@ -157,7 +162,9 @@ public class ZugferdCiiCodec implements FormatCodec {
             Element set = XmlHelper.firstChild(tx, "ApplicableHeaderTradeSettlement");
             if (set != null) {
                 String paymentRef = XmlHelper.text(set, "PaymentReference");
-                builder.currencyCode(CodecUtils.nonBlankOrDefault(XmlHelper.text(set, "InvoiceCurrencyCode"), "EUR"));
+                String rawCurrency = XmlHelper.text(set, "InvoiceCurrencyCode");
+                CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"EUR\"");
+                builder.currencyCode(CodecUtils.nonBlankOrDefault(rawCurrency, "EUR"));
 
                 Element pmEl = XmlHelper.firstChild(set, "SpecifiedTradeSettlementPaymentMeans");
                 if (pmEl != null || paymentRef != null) {
@@ -177,11 +184,13 @@ public class ZugferdCiiCodec implements FormatCodec {
                     builder.paymentMeans(new PaymentMeans(pmCode, paymentRef, refType, bank, null));
                 }
 
+                int subtotalIdx = 0;
                 for (Element taxEl : XmlHelper.children(set, "ApplicableTradeTax")) {
                     builder.addTaxSubtotal(new TaxSubtotal(
                             CodecUtils.parseDecimal(XmlHelper.text(taxEl, "BasisAmount")),
                             CodecUtils.parseDecimal(XmlHelper.text(taxEl, "CalculatedAmount")),
-                            TaxCategory.fromCode(XmlHelper.text(taxEl, "CategoryCode")),
+                            CodecUtils.parseTaxCategory(XmlHelper.text(taxEl, "CategoryCode"), diagnostics,
+                                    "taxSubtotals[" + subtotalIdx++ + "].category"),
                             CodecUtils.parseDecimal(XmlHelper.text(taxEl, "RateApplicablePercent")),
                             XmlHelper.text(taxEl, "ExemptionReason")
                     ));
@@ -196,6 +205,7 @@ public class ZugferdCiiCodec implements FormatCodec {
                     }
                 }
 
+                int allowanceIdx = 0;
                 for (Element acEl : XmlHelper.children(set, "SpecifiedTradeAllowanceCharge")) {
                     boolean charge = Boolean.parseBoolean(CodecUtils.nonBlankOrDefault(
                             XmlHelper.text(acEl, "ChargeIndicator", "Indicator"), "false"));
@@ -207,7 +217,8 @@ public class ZugferdCiiCodec implements FormatCodec {
                             CodecUtils.parseDecimal(XmlHelper.text(acEl, "ActualAmount")),
                             CodecUtils.parseDecimal(XmlHelper.text(acEl, "BasisAmount")),
                             CodecUtils.parseDecimal(XmlHelper.text(acEl, "CalculationPercent")),
-                            TaxCategory.fromCode(XmlHelper.text(catTax, "CategoryCode")),
+                            CodecUtils.parseTaxCategory(XmlHelper.text(catTax, "CategoryCode"), diagnostics,
+                                    "allowancesCharges[" + allowanceIdx++ + "].taxCategory"),
                             CodecUtils.parseDecimal(XmlHelper.text(catTax, "RateApplicablePercent"))
                     ));
                 }
@@ -247,7 +258,7 @@ public class ZugferdCiiCodec implements FormatCodec {
             throw new IllegalArgumentException("ZUGFeRD/CII codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
-        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "EUR");
         CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "ZUGFeRD/CII");
         Document doc = XmlHelper.newDocument();
 
@@ -280,13 +291,19 @@ public class ZugferdCiiCodec implements FormatCodec {
 
         List<LineItem> lines = CodecUtils.effectiveLineItems(invoice, diagnostics);
         int idx = 1;
-        for (LineItem item : lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            LineItem item = lines.get(i);
             Element li = XmlHelper.appendEmptyNS(doc, tx, NS_RAM, "ram:IncludedSupplyChainTradeLineItem");
             Element lineDoc = XmlHelper.appendEmptyNS(doc, li, NS_RAM, "ram:AssociatedDocumentLineDocument");
             XmlHelper.appendNS(doc, lineDoc, NS_RAM, "ram:LineID", CodecUtils.nonBlankOrDefault(item.id(), String.valueOf(idx++)));
 
             Element prod = XmlHelper.appendEmptyNS(doc, li, NS_RAM, "ram:SpecifiedTradeProduct");
             if (item.standardItemId() != null) {
+                // No scheme in the canonical model: schemeID 0160 (GTIN) is assumed, not carried over.
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                        "lineItems[" + i + "].standardItemId",
+                        "lineItems[" + i + "].standardItemId has no scheme in the canonical model; "
+                                + "schemeID will be defaulted to \"0160\" (GTIN)."));
                 Element gid = XmlHelper.appendNS(doc, prod, NS_RAM, "ram:GlobalID", item.standardItemId());
                 if (gid != null) {
                     gid.setAttribute("schemeID", "0160");
@@ -376,13 +393,15 @@ public class ZugferdCiiCodec implements FormatCodec {
             }
         }
 
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
+        List<TaxSubtotal> taxSubtotals = CodecUtils.effectiveTaxSubtotals(invoice, diagnostics);
+        for (int i = 0; i < taxSubtotals.size(); i++) {
+            TaxSubtotal ts = taxSubtotals.get(i);
             Element taxEl = XmlHelper.appendEmptyNS(doc, set, NS_RAM, "ram:ApplicableTradeTax");
             XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:CalculatedAmount", CodecUtils.formatAmount(ts.taxAmount()));
             XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:TypeCode", "VAT");
             XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:ExemptionReason", ts.exemptionReason());
             XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:BasisAmount", CodecUtils.formatAmount(ts.taxableAmount()));
-            XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:CategoryCode", ts.category().code());
+            XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:CategoryCode", CodecUtils.taxCategoryCodeOrDefault(ts, diagnostics, i));
             if (ts.ratePercent() != null) {
                 XmlHelper.appendNS(doc, taxEl, NS_RAM, "ram:RateApplicablePercent", CodecUtils.formatRate(ts.ratePercent()));
             }
@@ -510,7 +529,7 @@ public class ZugferdCiiCodec implements FormatCodec {
         return new Party(name, null, partyId, endpoint, taxes, address, contact);
     }
 
-    private LineItem parseLineItem(Element li) {
+    private LineItem parseLineItem(Element li, List<ConversionDiagnostic> diagnostics, int index) {
         String id = XmlHelper.text(li, "AssociatedDocumentLineDocument", "LineID");
         Element prod = XmlHelper.firstChild(li, "SpecifiedTradeProduct");
         String name = XmlHelper.text(prod, "Name");
@@ -532,7 +551,8 @@ public class ZugferdCiiCodec implements FormatCodec {
 
         Element set = XmlHelper.firstChild(li, "SpecifiedLineTradeSettlement");
         Element taxEl = XmlHelper.firstChild(set, "ApplicableTradeTax");
-        TaxCategory cat = TaxCategory.fromCode(XmlHelper.text(taxEl, "CategoryCode"));
+        TaxCategory cat = CodecUtils.parseTaxCategory(XmlHelper.text(taxEl, "CategoryCode"), diagnostics,
+                "lineItems[" + index + "].taxCategory");
         BigDecimal rate = CodecUtils.parseDecimal(XmlHelper.text(taxEl, "RateApplicablePercent"));
         BigDecimal lineTotal = CodecUtils.parseDecimal(
                 XmlHelper.text(set, "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"));
