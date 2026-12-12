@@ -3,6 +3,7 @@ package io.einvoice.platform.formats.control;
 import io.einvoice.platform.documents.entity.CanonicalOrder;
 import io.einvoice.platform.documents.entity.CanonicalInvoice;
 import io.einvoice.platform.documents.entity.DocumentType;
+import io.einvoice.platform.documents.entity.MonetaryTotals;
 import io.einvoice.platform.documents.entity.OrderLineItem;
 import io.einvoice.platform.documents.entity.Party;
 import io.einvoice.platform.documents.entity.PostalAddress;
@@ -161,6 +162,94 @@ class UblOrderCodecTest {
         assertEquals(parsed.lineItems().size(), again.lineItems().size());
         assertEquals(parsed.lineItems().getFirst().name(), again.lineItems().getFirst().name());
         assertEquals(0, parsed.totals().payableAmount().compareTo(again.totals().payableAmount()));
+    }
+
+    @Test
+    void roundTripsTaxTotalAndAllowanceChargeTotals() {
+        CanonicalOrder original = orderWithTotals(new MonetaryTotals(
+                new BigDecimal("100.00"), new BigDecimal("5.00"), new BigDecimal("2.00"),
+                new BigDecimal("97.00"), new BigDecimal("7.85"), new BigDecimal("104.85"),
+                new BigDecimal("10.00"), new BigDecimal("0.15"), new BigDecimal("95.00")),
+                List.of(new OrderLineItem("1", "Widget", null, new BigDecimal("1"), "C62",
+                        new BigDecimal("100.00"), new BigDecimal("100.00"), null, null, null, null)));
+
+        var serialized = codec.serialize(original);
+        String xml = new String(serialized.content(), StandardCharsets.UTF_8);
+        assertTrue(xml.contains("TaxTotal"), "Serialized order must carry cac:TaxTotal");
+        assertTrue(serialized.diagnostics().isEmpty(),
+                "Complete totals must not warn: " + serialized.diagnostics());
+
+        CanonicalOrder again = codec.parse(serialized.content(), DocumentType.ORDER).document();
+        assertEquals(0, new BigDecimal("7.85").compareTo(again.totals().taxTotalAmount()));
+        assertEquals(0, new BigDecimal("5.00").compareTo(again.totals().allowanceTotalAmount()));
+        assertEquals(0, new BigDecimal("2.00").compareTo(again.totals().chargeTotalAmount()));
+        assertEquals(0, new BigDecimal("10.00").compareTo(again.totals().prepaidAmount()));
+        assertEquals(0, new BigDecimal("0.15").compareTo(again.totals().roundingAmount()));
+        assertEquals(0, new BigDecimal("95.00").compareTo(again.totals().payableAmount()));
+    }
+
+    @Test
+    void missingValuesWarnOnParseAndSerializeInsteadOfSilentZero() {
+        String xml = """
+                <Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
+                       xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+                       xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+                  <cbc:ID>PO-MISSING-1</cbc:ID>
+                  <cac:OrderLine><cac:LineItem>
+                    <cac:Item><cbc:Name>Widget</cbc:Name></cac:Item>
+                  </cac:LineItem></cac:OrderLine>
+                </Order>
+                """;
+        var parsed = codec.parse(xml.getBytes(StandardCharsets.UTF_8), DocumentType.ORDER);
+        assertTrue(parsed.diagnostics().stream()
+                        .anyMatch(d -> d.code().equals("MISSING_NUMERIC_VALUE")
+                                && d.fieldPath().equals("lineItems[0].unitPrice")),
+                "Parse must warn on missing unit price: " + parsed.diagnostics());
+        assertTrue(parsed.diagnostics().stream()
+                        .anyMatch(d -> d.code().equals("MISSING_NUMERIC_VALUE")
+                                && d.fieldPath().equals("totals.payableAmount")),
+                "Parse must warn on missing payable amount: " + parsed.diagnostics());
+        assertNull(parsed.document().lineItems().getFirst().unitPrice(),
+                "Missing price stays null, never 0.00");
+
+        var serialized = codec.serialize(parsed.document());
+        assertTrue(serialized.diagnostics().stream()
+                        .anyMatch(d -> d.code().equals("MISSING_VALUE_DEFAULTED")
+                                && d.fieldPath().equals("lineItems[0].unitPrice")),
+                "Serialize must warn on defaulted unit price: " + serialized.diagnostics());
+        assertTrue(serialized.diagnostics().stream()
+                        .anyMatch(d -> d.code().equals("MISSING_VALUE_DEFAULTED")
+                                && d.fieldPath().equals("totals.payableAmount")),
+                "Serialize must warn on derived payable amount: " + serialized.diagnostics());
+    }
+
+    @Test
+    void missingLineIdsGetUniqueFallbacksWithoutColliding() {
+        CanonicalOrder original = orderWithTotals(null, List.of(
+                new OrderLineItem(null, "A", null, new BigDecimal("1"), "C62",
+                        new BigDecimal("1.00"), new BigDecimal("1.00"), null, null, null, null),
+                new OrderLineItem("1", "B", null, new BigDecimal("1"), "C62",
+                        new BigDecimal("2.00"), new BigDecimal("2.00"), null, null, null, null),
+                new OrderLineItem(null, "C", null, new BigDecimal("1"), "C62",
+                        new BigDecimal("3.00"), new BigDecimal("3.00"), null, null, null, null)));
+
+        var serialized = codec.serialize(original);
+        CanonicalOrder again = codec.parse(serialized.content(), DocumentType.ORDER).document();
+        List<String> ids = again.lineItems().stream().map(OrderLineItem::id).toList();
+        assertEquals(3, new java.util.HashSet<>(ids).size(), "Line ids must be unique: " + ids);
+        assertEquals("1", ids.get(1), "Existing id is preserved");
+        assertEquals(2, serialized.diagnostics().stream()
+                        .filter(d -> d.code().equals("MISSING_VALUE_DEFAULTED") && d.fieldPath().endsWith(".id"))
+                        .count(),
+                "Each fallback id must warn: " + serialized.diagnostics());
+    }
+
+    private CanonicalOrder orderWithTotals(MonetaryTotals totals, List<OrderLineItem> lines) {
+        return new CanonicalOrder("PO-2026-9100", LocalDate.of(2026, 11, 25), null, "CHF",
+                null, null,
+                new Party("Buyer BV", null, null, null, List.of(), null, null),
+                new Party("Seller GmbH", null, null, null, List.of(), null, null),
+                null, lines, totals, List.of(), List.of());
     }
 
     @Test

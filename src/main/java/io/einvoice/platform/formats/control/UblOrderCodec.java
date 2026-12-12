@@ -155,22 +155,18 @@ public class UblOrderCodec implements FormatCodec {
 
         MonetaryTotals totals = null;
         Element amtEl = XmlHelper.firstChild(root, "AnticipatedMonetaryTotal");
-        if (amtEl != null) {
-            BigDecimal taxTotal = null;
-            Element taxTotalEl = XmlHelper.firstChild(root, "TaxTotal");
-            if (taxTotalEl != null) {
-                taxTotal = CodecUtils.parseDecimal(XmlHelper.text(taxTotalEl, "TaxAmount"));
-            }
+        Element taxTotalEl = XmlHelper.firstChild(root, "TaxTotal");
+        if (amtEl != null || taxTotalEl != null) {
             totals = new MonetaryTotals(
-                    CodecUtils.parseDecimal(XmlHelper.text(amtEl, "LineExtensionAmount")),
-                    null,
-                    null,
-                    CodecUtils.parseDecimal(XmlHelper.text(amtEl, "TaxExclusiveAmount")),
-                    taxTotal,
-                    CodecUtils.parseDecimal(XmlHelper.text(amtEl, "TaxInclusiveAmount")),
-                    null,
-                    null,
-                    CodecUtils.parseDecimal(XmlHelper.text(amtEl, "PayableAmount"))
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "LineExtensionAmount")) : null,
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "AllowanceTotalAmount")) : null,
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "ChargeTotalAmount")) : null,
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "TaxExclusiveAmount")) : null,
+                    taxTotalEl != null ? CodecUtils.parseDecimal(XmlHelper.text(taxTotalEl, "TaxAmount")) : null,
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "TaxInclusiveAmount")) : null,
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "PrepaidAmount")) : null,
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "PayableRoundingAmount")) : null,
+                    amtEl != null ? CodecUtils.parseDecimal(XmlHelper.text(amtEl, "PayableAmount")) : null
             );
         }
 
@@ -181,6 +177,18 @@ public class UblOrderCodec implements FormatCodec {
                 continue;
             }
             lineItems.add(parseLineItem(lineEl));
+        }
+
+        for (int i = 0; i < lineItems.size(); i++) {
+            OrderLineItem item = lineItems.get(i);
+            String path = "lineItems[" + i + "]";
+            CodecUtils.warnMissingNumericValue(diagnostics, item.quantity(), path + ".quantity");
+            CodecUtils.warnMissingNumericValue(diagnostics, item.unitPrice(), path + ".unitPrice");
+            CodecUtils.warnMissingNumericValue(diagnostics, item.lineExtensionAmount(),
+                    path + ".lineExtensionAmount");
+        }
+        if (totals == null || totals.payableAmount() == null) {
+            CodecUtils.warnMissingNumericValue(diagnostics, null, "totals.payableAmount");
         }
 
         CanonicalOrder order = new CanonicalOrder(
@@ -261,22 +269,83 @@ public class UblOrderCodec implements FormatCodec {
             }
         }
 
-        BigDecimal lineExtension = order.totals() != null && order.totals().lineExtensionAmount() != null
-                ? order.totals().lineExtensionAmount() : sumLineExtensions(order.lineItems());
-        BigDecimal payable = order.totals() != null && order.totals().payableAmount() != null
-                ? order.totals().payableAmount() : lineExtension;
+        MonetaryTotals totals = order.totals();
+        BigDecimal lineExtension = totals != null && totals.lineExtensionAmount() != null
+                ? totals.lineExtensionAmount() : sumLineExtensions(order.lineItems());
+        if (totals == null || totals.lineExtensionAmount() == null) {
+            CodecUtils.warnDefaultedNumericValue(diagnostics, null, "totals.lineExtensionAmount",
+                    "derived from the sum of the line extension amounts");
+        }
+        BigDecimal payable = totals != null && totals.payableAmount() != null
+                ? totals.payableAmount() : lineExtension;
+        if (totals == null || totals.payableAmount() == null) {
+            CodecUtils.warnDefaultedNumericValue(diagnostics, null, "totals.payableAmount",
+                    "derived from the line extension total");
+        }
+        BigDecimal taxExclusive = totals != null && totals.taxExclusiveAmount() != null
+                ? totals.taxExclusiveAmount() : lineExtension;
+        if (totals != null && totals.taxExclusiveAmount() == null) {
+            CodecUtils.warnDefaultedNumericValue(diagnostics, null, "totals.taxExclusiveAmount",
+                    "derived from the line extension total");
+        }
+        BigDecimal taxInclusive = totals != null && totals.taxInclusiveAmount() != null
+                ? totals.taxInclusiveAmount() : payable;
+        if (totals != null && totals.taxInclusiveAmount() == null) {
+            CodecUtils.warnDefaultedNumericValue(diagnostics, null, "totals.taxInclusiveAmount",
+                    "derived from the payable amount");
+        }
+        if (totals != null && totals.taxTotalAmount() != null) {
+            Element taxTotalEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:TaxTotal");
+            appendCurrencyAmount(doc, taxTotalEl, "cbc:TaxAmount", totals.taxTotalAmount(), currency);
+        }
         Element amtEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:AnticipatedMonetaryTotal");
         appendCurrencyAmount(doc, amtEl, "cbc:LineExtensionAmount", lineExtension, currency);
-        appendCurrencyAmount(doc, amtEl, "cbc:TaxExclusiveAmount",
-                order.totals() != null ? order.totals().taxExclusiveAmount() : lineExtension, currency);
-        appendCurrencyAmount(doc, amtEl, "cbc:TaxInclusiveAmount",
-                order.totals() != null ? order.totals().taxInclusiveAmount() : payable, currency);
+        appendCurrencyAmount(doc, amtEl, "cbc:TaxExclusiveAmount", taxExclusive, currency);
+        appendCurrencyAmount(doc, amtEl, "cbc:TaxInclusiveAmount", taxInclusive, currency);
+        if (totals != null && totals.allowanceTotalAmount() != null) {
+            appendCurrencyAmount(doc, amtEl, "cbc:AllowanceTotalAmount", totals.allowanceTotalAmount(), currency);
+        }
+        if (totals != null && totals.chargeTotalAmount() != null) {
+            appendCurrencyAmount(doc, amtEl, "cbc:ChargeTotalAmount", totals.chargeTotalAmount(), currency);
+        }
+        if (totals != null && totals.prepaidAmount() != null) {
+            appendCurrencyAmount(doc, amtEl, "cbc:PrepaidAmount", totals.prepaidAmount(), currency);
+        }
+        if (totals != null && totals.roundingAmount() != null) {
+            appendCurrencyAmount(doc, amtEl, "cbc:PayableRoundingAmount", totals.roundingAmount(), currency);
+        }
         appendCurrencyAmount(doc, amtEl, "cbc:PayableAmount", payable, currency);
 
+        java.util.Set<String> usedLineIds = new java.util.HashSet<>();
         for (OrderLineItem item : order.lineItems()) {
+            if (item.id() != null && !item.id().isBlank()) {
+                usedLineIds.add(item.id());
+            }
+        }
+        int nextFallbackId = 1;
+        for (int i = 0; i < order.lineItems().size(); i++) {
+            OrderLineItem item = order.lineItems().get(i);
+            String path = "lineItems[" + i + "]";
+            CodecUtils.warnDefaultedNumericValue(diagnostics, item.quantity(), path + ".quantity",
+                    "defaulted to quantity 1");
+            CodecUtils.warnDefaultedNumericValue(diagnostics, item.unitPrice(), path + ".unitPrice",
+                    "defaulted to 0.00");
+            CodecUtils.warnDefaultedNumericValue(diagnostics, item.lineExtensionAmount(),
+                    path + ".lineExtensionAmount", "derived from quantity * unit price or defaulted to 0.00");
             Element orderLineEl = XmlHelper.appendEmptyNS(doc, root, NS_CAC, "cac:OrderLine");
             Element lineEl = XmlHelper.appendEmptyNS(doc, orderLineEl, NS_CAC, "cac:LineItem");
-            XmlHelper.appendNS(doc, lineEl, NS_CBC, "cbc:ID", CodecUtils.nonBlankOrDefault(item.id(), "1"));
+            String lineId = item.id();
+            if (lineId == null || lineId.isBlank()) {
+                while (usedLineIds.contains(String.valueOf(nextFallbackId))) {
+                    nextFallbackId++;
+                }
+                lineId = String.valueOf(nextFallbackId++);
+                usedLineIds.add(lineId);
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", path + ".id",
+                        path + ".id is missing; a unique fallback line id \"" + lineId
+                                + "\" was assigned instead of being carried over from the source."));
+            }
+            XmlHelper.appendNS(doc, lineEl, NS_CBC, "cbc:ID", lineId);
             Element qtyEl = XmlHelper.appendNS(doc, lineEl, NS_CBC, "cbc:Quantity", CodecUtils.formatQuantity(item.quantity()));
             if (qtyEl != null) {
                 qtyEl.setAttribute("unitCode", item.unitCode());
