@@ -260,6 +260,28 @@ class InvoiceValidatorTest {
                 .noneMatch("EMPTY_INVOICE_LINES"::equals));
     }
 
+    @Test
+    void paymentSlipWithoutSwicoCarriesOnlyPayableAndIsNotEmpty() {
+        // Combined-address QR-bill without Swico S1: no lines, no VAT split,
+        // so totals carry only tax-inclusive/payable. It must still convert
+        // under strict validation (BusinessScenariosE2ETest regression).
+        CanonicalInvoice qrLike = CanonicalInvoice.builder()
+                .documentNumber("RF18539007547034")
+                .currencyCode("CHF")
+                .seller(new Party("Alpine Consulting GmbH", null, null, null, List.of(), null, null))
+                .buyer(new Party("Max Mustermann", null, null, null, List.of(), null, null))
+                .paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER,
+                        "RF18539007547034", PaymentMeans.REF_TYPE_SCOR,
+                        new BankAccount("CH9300762011623852957", null, "Alpine Consulting GmbH", null), null))
+                .totals(new MonetaryTotals(null, null, null, null, null,
+                        new BigDecimal("450.00"), null, null, new BigDecimal("450.00")))
+                .build();
+
+        List<ConversionDiagnostic> diags = validator.validate(qrLike);
+        assertTrue(diags.stream().noneMatch(d -> d.severity() == DiagnosticSeverity.ERROR),
+                "QR-derived invoice must have no ERROR diagnostics, got: " + diags);
+    }
+
     private static Set<String> codesOf(List<ConversionDiagnostic> diagnostics) {
         return diagnostics.stream().map(ConversionDiagnostic::code).collect(Collectors.toSet());
     }

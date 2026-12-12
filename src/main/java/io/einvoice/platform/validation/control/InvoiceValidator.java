@@ -185,11 +185,16 @@ public class InvoiceValidator implements DocumentValidator {
         }
         if (lineItems.isEmpty()) {
             // A payment-slip source (Swiss QR-bill) legitimately carries no line
-            // items but does carry a line-extension total; an invoice with
-            // neither lines nor a line total is materially empty.
+            // items. With Swico billing info it carries a line-extension total;
+            // without it, the net/tax split is unknown and totals carry only a
+            // positive payable amount. Either is material content; an invoice
+            // with neither lines nor any positive total is materially empty.
             MonetaryTotals totals = invoice.totals();
-            if (totals == null || totals.lineExtensionAmount() == null
-                    || totals.lineExtensionAmount().compareTo(BigDecimal.ZERO) == 0) {
+            boolean hasLineTotal = totals != null && totals.lineExtensionAmount() != null
+                    && totals.lineExtensionAmount().compareTo(BigDecimal.ZERO) != 0;
+            boolean hasPayable = totals != null && totals.payableAmount() != null
+                    && totals.payableAmount().compareTo(BigDecimal.ZERO) > 0;
+            if (!hasLineTotal && !hasPayable) {
                 diagnostics.add(ConversionDiagnostic.error("EMPTY_INVOICE_LINES", "lineItems",
                         "Invoice must contain at least one line item (BG-25)."));
             }
