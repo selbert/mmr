@@ -61,7 +61,9 @@ public class Yellowbill2Codec implements FormatCodec {
                     FormatCapability.ORDER_REFERENCE,
                     FormatCapability.BUYER_REFERENCE,
                     FormatCapability.CREDIT_NOTE,
-                    FormatCapability.NOTES
+                    FormatCapability.NOTES,
+                    FormatCapability.PARTY_CONTACT,
+                    FormatCapability.PARTY_TAX_REGISTRATION
             )
     );
 

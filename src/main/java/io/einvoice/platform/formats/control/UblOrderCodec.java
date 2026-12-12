@@ -62,7 +62,11 @@ public class UblOrderCodec implements FormatCodec {
                     FormatCapability.BUYER_REFERENCE,
                     FormatCapability.ORDER_REFERENCE,
                     FormatCapability.NOTES,
-                    FormatCapability.ELECTRONIC_ADDRESS
+                    FormatCapability.ELECTRONIC_ADDRESS,
+                    FormatCapability.CONTRACT_REFERENCE,
+                    FormatCapability.ADDITIONAL_REFERENCES,
+                    FormatCapability.PARTY_CONTACT,
+                    FormatCapability.PARTY_TAX_REGISTRATION
             )
     );
 

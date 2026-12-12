@@ -59,7 +59,6 @@ public class SwissQrBillCodec implements FormatCodec {
                     FormatCapability.BANK_ACCOUNT,
                     FormatCapability.QR_REFERENCE,
                     FormatCapability.BUYER_REFERENCE,
-                    FormatCapability.PAYMENT_TERMS,
                     FormatCapability.NOTES
             )
     );
