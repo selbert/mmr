@@ -242,7 +242,10 @@ public class ConversionResource {
         try {
             raw = Files.readAllBytes(file.uploadedFile());
         } catch (IOException e) {
-            throw new ConversionException(500, "FILE_READ_ERROR", "Failed to read uploaded file: " + e.getMessage());
+            // Generic message only: IOException messages embed the server
+            // temp-file path. Cause kept for server-side logging.
+            throw new ConversionException(500, "FILE_READ_ERROR", "Failed to read uploaded file",
+                    List.of(), e);
         }
         PayloadSizeLimit.check(raw, maxPayloadBytes);
         FormatId targetId = FormatId.parse(targetFormat);

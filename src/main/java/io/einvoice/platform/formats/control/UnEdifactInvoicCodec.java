@@ -116,6 +116,7 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         CanonicalInvoice.Builder builder = CanonicalInvoice.builder();
 
         String detectedVersion = "D:96A:UN";
+        boolean seenBgm = false;
         boolean inSummary = false;
         boolean inLineSection = false;
         String activeNadRole = null;
@@ -165,8 +166,9 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                     }
                 }
                 case "BGM" -> {
+                    seenBgm = true;
                     String typeCode = firstComp(elems, 1, compSep, releaseChar);
-                    builder.typeCode(InvoiceTypeCode.fromUnCode(typeCode));
+                    builder.typeCode(CodecUtils.parseTypeCode(typeCode, diagnostics));
                     if (elems.size() > 2) {
                         builder.documentNumber(unescape(elems.get(2), releaseChar));
                     }
@@ -354,7 +356,10 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                         }
                     }
                     if (elems.size() > 6 && !elems.get(6).isBlank()) {
-                        cat = TaxCategory.fromCode(elems.get(6));
+                        cat = CodecUtils.parseTaxCategory(elems.get(6), diagnostics,
+                                inLineSection && currentLine != null
+                                        ? "lineItems[" + lines.size() + "].taxCategory"
+                                        : "taxSubtotals[" + taxSubtotals.size() + "].category");
                     } else if (rate != null && rate.compareTo(BigDecimal.ZERO) == 0) {
                         cat = TaxCategory.ZERO_RATED;
                     }
@@ -445,6 +450,9 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                 netTotal, null, null, netTotal, taxTotal, grossTotal, null, null, grossTotal
         ));
 
+        if (!seenBgm) {
+            builder.typeCode(CodecUtils.parseTypeCode(null, diagnostics));
+        }
         CanonicalInvoice parsed = builder.build();
         CodecUtils.warnOnMissingParsedValues(parsed, diagnostics);
         return new ParseResult<>(parsed, detectedVersion, diagnostics);
@@ -456,8 +464,14 @@ public class UnEdifactInvoicCodec implements FormatCodec {
             throw new IllegalArgumentException("UN/EDIFACT INVOIC codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
-        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "EUR");
         CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "UN/EDIFACT INVOIC");
+        if (invoice.seller() == null || invoice.seller().partyId() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "seller.partyId", "\"SENDER\"");
+        }
+        if (invoice.buyer() == null || invoice.buyer().partyId() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "buyer.partyId", "\"RECEIVER\"");
+        }
         StringBuilder edi = new StringBuilder();
 
         LocalDate issueDate = invoice.issueDate() != null ? invoice.issueDate() : LocalDate.now();
@@ -589,8 +603,11 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         msgSegments.add("MOA+77:" + CodecUtils.formatAmount(CodecUtils.effectiveTaxInclusiveAmount(invoice)) + "'");
         msgSegments.add("MOA+9:" + CodecUtils.formatAmount(CodecUtils.effectivePayableAmount(invoice)) + "'");
 
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
-            msgSegments.add("TAX+7+VAT+++:::" + CodecUtils.formatRate(ts.ratePercent()) + "+" + ts.category().code() + "'");
+        List<TaxSubtotal> taxSubtotals = CodecUtils.effectiveTaxSubtotals(invoice, diagnostics);
+        for (int i = 0; i < taxSubtotals.size(); i++) {
+            TaxSubtotal ts = taxSubtotals.get(i);
+            msgSegments.add("TAX+7+VAT+++:::" + CodecUtils.formatRate(ts.ratePercent()) + "+"
+                    + CodecUtils.taxCategoryCodeOrDefault(ts, diagnostics, i) + "'");
             msgSegments.add("MOA+125:" + CodecUtils.formatAmount(ts.taxableAmount()) + "'");
             msgSegments.add("MOA+124:" + CodecUtils.formatAmount(ts.taxAmount()) + "'");
         }

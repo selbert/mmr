@@ -113,11 +113,15 @@ public class SapIdocInvoicCodec implements FormatCodec {
         String buyerVat = null;
         Element k01 = XmlHelper.firstChild(idoc, "E1EDK01");
         if (k01 != null) {
-            builder.currencyCode(CodecUtils.nonBlankOrDefault(XmlHelper.text(k01, "CURCY"), "EUR"));
+            String rawCurrency = XmlHelper.text(k01, "CURCY");
+            CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"EUR\"");
+            builder.currencyCode(CodecUtils.nonBlankOrDefault(rawCurrency, "EUR"));
             builder.documentNumber(XmlHelper.text(k01, "BELNR"));
-            builder.typeCode(InvoiceTypeCode.fromUnCode(XmlHelper.text(k01, "BSART")));
+            builder.typeCode(CodecUtils.parseTypeCode(XmlHelper.text(k01, "BSART"), diagnostics));
             sellerVat = XmlHelper.text(k01, "EIGENUINR");
             buyerVat = XmlHelper.text(k01, "KUNDEUINR");
+        } else {
+            builder.typeCode(CodecUtils.parseTypeCode(null, diagnostics));
         }
 
         // References (E1EDK02)
@@ -399,8 +403,16 @@ public class SapIdocInvoicCodec implements FormatCodec {
             throw new IllegalArgumentException("SAP IDoc INVOIC codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
-        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "EUR");
         CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "SAP IDoc INVOIC");
+        CodecUtils.warnIfTypeCodeCollapsed(invoice, diagnostics, "SAP IDoc INVOIC");
+        CodecUtils.warnIfTaxCategoryCollapsed(invoice, diagnostics, "SAP IDoc INVOIC");
+        if (invoice.seller() == null || invoice.seller().partyId() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "seller.partyId", "\"SENDER\"");
+        }
+        if (invoice.buyer() == null || invoice.buyer().partyId() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "buyer.partyId", "\"RECEIVER\"");
+        }
         Document doc = XmlHelper.newDocument();
 
         Element root = doc.createElement("INVOIC02");
@@ -471,9 +483,11 @@ public class SapIdocInvoicCodec implements FormatCodec {
         }
 
         // Taxes (E1EDK04)
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
+        List<TaxSubtotal> taxSubtotals = CodecUtils.effectiveTaxSubtotals(invoice, diagnostics);
+        for (int i = 0; i < taxSubtotals.size(); i++) {
+            TaxSubtotal ts = taxSubtotals.get(i);
             Element k04 = appendSegment(doc, idoc, "E1EDK04");
-            XmlHelper.append(doc, k04, "MWSKZ", ts.category().code());
+            XmlHelper.append(doc, k04, "MWSKZ", CodecUtils.taxCategoryCodeOrDefault(ts, diagnostics, i));
             XmlHelper.append(doc, k04, "MSATZ", CodecUtils.formatRate(ts.ratePercent()));
             XmlHelper.append(doc, k04, "MWSBT", CodecUtils.formatAmount(ts.taxAmount()));
         }
