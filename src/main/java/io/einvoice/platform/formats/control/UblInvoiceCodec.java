@@ -244,7 +244,6 @@ public class UblInvoiceCodec implements FormatCodec {
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
         CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
-        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "UBL 2.1");
         boolean isCreditNote = invoice.typeCode() == InvoiceTypeCode.CREDIT_NOTE;
         String rootNs = isCreditNote ? NS_CREDIT_NOTE : NS_INVOICE;
         String rootTag = isCreditNote ? "CreditNote" : "Invoice";
@@ -440,6 +439,9 @@ public class UblInvoiceCodec implements FormatCodec {
                 Element olr = XmlHelper.appendEmptyNS(doc, lineEl, NS_CAC, "cac:OrderLineReference");
                 XmlHelper.appendNS(doc, olr, NS_CBC, "cbc:LineID", item.orderLineReference());
             }
+            for (AllowanceCharge ac : item.allowancesCharges()) {
+                writeAllowanceCharge(doc, lineEl, ac, currency);
+            }
             Element itemEl = XmlHelper.appendEmptyNS(doc, lineEl, NS_CAC, "cac:Item");
             if (item.description() != null) {
                 XmlHelper.appendNS(doc, itemEl, NS_CBC, "cbc:Description", item.description());
@@ -564,8 +566,13 @@ public class UblInvoiceCodec implements FormatCodec {
         BigDecimal unitPrice = CodecUtils.parseDecimal(XmlHelper.text(priceEl, "PriceAmount"));
         BigDecimal baseQty = CodecUtils.parseDecimal(XmlHelper.text(priceEl, "BaseQuantity"));
 
+        List<AllowanceCharge> lineAllowances = new ArrayList<>();
+        for (Element acEl : XmlHelper.children(lineEl, "AllowanceCharge")) {
+            lineAllowances.add(parseAllowanceCharge(acEl));
+        }
+
         return new LineItem(id, name, desc, qty, unitCode, unitPrice, baseQty, lineExt,
-                sellerId, buyerId, stdId, taxCat, taxRate, List.of(), orderLineRef);
+                sellerId, buyerId, stdId, taxCat, taxRate, lineAllowances, orderLineRef);
     }
 
     private void writeParty(Document doc, Element wrapper, Party party) {
