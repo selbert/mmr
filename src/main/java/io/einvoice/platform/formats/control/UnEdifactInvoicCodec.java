@@ -61,7 +61,12 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                     FormatCapability.BUYER_REFERENCE,
                     FormatCapability.DELIVERY_PARTY,
                     FormatCapability.CREDIT_NOTE,
-                    FormatCapability.NOTES
+                    FormatCapability.NOTES,
+                    FormatCapability.CONTRACT_REFERENCE,
+                    FormatCapability.DESPATCH_ADVICE_REFERENCE,
+                    FormatCapability.TAX_POINT_DATE,
+                    FormatCapability.PARTY_TAX_REGISTRATION,
+                    FormatCapability.BANK_ACCOUNT_DETAILS
             )
     );
 

@@ -58,7 +58,28 @@ public class UblInvoiceCodec implements FormatCodec {
             List.of("application/xml", "text/xml"),
             "xml",
             Set.of(DocumentType.INVOICE),
-            EnumSet.allOf(FormatCapability.class)
+            EnumSet.of(
+                    FormatCapability.LINE_ITEMS,
+                    FormatCapability.TAX_BREAKDOWN,
+                    FormatCapability.MULTIPLE_TAX_RATES,
+                    FormatCapability.ALLOWANCES_CHARGES,
+                    FormatCapability.PAYMENT_TERMS,
+                    FormatCapability.PAYMENT_MEANS_CODE,
+                    FormatCapability.BANK_ACCOUNT,
+                    FormatCapability.BILLING_PERIOD,
+                    FormatCapability.ORDER_REFERENCE,
+                    FormatCapability.BUYER_REFERENCE,
+                    FormatCapability.DELIVERY_PARTY,
+                    FormatCapability.CREDIT_NOTE,
+                    FormatCapability.ELECTRONIC_ADDRESS,
+                    FormatCapability.NOTES,
+                    FormatCapability.CONTRACT_REFERENCE,
+                    FormatCapability.DESPATCH_ADVICE_REFERENCE,
+                    FormatCapability.TAX_POINT_DATE,
+                    FormatCapability.PARTY_CONTACT,
+                    FormatCapability.PARTY_TAX_REGISTRATION,
+                    FormatCapability.BANK_ACCOUNT_DETAILS
+            )
     );
 
     @Override
