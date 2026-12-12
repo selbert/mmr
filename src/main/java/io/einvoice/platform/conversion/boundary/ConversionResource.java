@@ -160,7 +160,7 @@ public class ConversionResource {
             @QueryParam("documentType") DocumentType documentType,
             @QueryParam("fileName") String fileName,
             @QueryParam("failOnValidationError") @DefaultValue("true")
-            @Parameter(description = "Reject conversion with HTTP 422 when ERROR-level invoice attribute violations are detected (default true)")
+            @Parameter(description = "Strict validation is the default: reject conversion with HTTP 422 when parse or attribute validation reports ERROR diagnostics; set false only for explicit best-effort conversion")
             boolean failOnValidationError
     ) {
         if (targetFormat == null || targetFormat.isBlank()) {
@@ -179,6 +179,9 @@ public class ConversionResource {
                 .header("X-Detection-Confidence", String.format(java.util.Locale.ROOT, "%.2f", result.detectionConfidence()))
                 .header("X-Conversion-Verified", String.valueOf(result.verified()))
                 .header("X-Conversion-Warnings-Count", result.warningCount())
+                .header("X-Conversion-Errors-Count", result.diagnostics().stream()
+                        .filter(d -> d.severity() == DiagnosticSeverity.ERROR).count())
+                .header("X-Conversion-Diagnostic-Codes", diagnosticCodesHeader(result.diagnostics()))
                 .build();
     }
 
@@ -251,6 +254,20 @@ public class ConversionResource {
 
         ConversionResult result = engine.convert(raw, targetId, sourceId, documentType, file.fileName(), failOnError);
         return toDetailedDto(result);
+    }
+
+    /**
+     * Distinct diagnostic codes for the raw conversion endpoint, so callers
+     * that receive only the converted document can still see which
+     * validation/loss diagnostics fired (full diagnostics are available from
+     * /convert/detailed). Bounded to keep the header size sane.
+     */
+    private static String diagnosticCodesHeader(List<io.einvoice.platform.conversion.entity.ConversionDiagnostic> diagnostics) {
+        String codes = diagnostics.stream()
+                .map(io.einvoice.platform.conversion.entity.ConversionDiagnostic::code)
+                .distinct()
+                .collect(java.util.stream.Collectors.joining(","));
+        return codes.length() > 1024 ? codes.substring(0, 1024) : codes;
     }
 
     private ConversionResponseDto toDetailedDto(ConversionResult result) {

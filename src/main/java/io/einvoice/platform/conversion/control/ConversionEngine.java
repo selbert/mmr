@@ -135,18 +135,23 @@ public class ConversionEngine {
                     "Target format " + targetFormat + " does not support document type " + parsed.documentType());
         }
 
-        // Pre-conversion attribute validation gate. parseAndValidate() already ran
-        // the validators once, so reuse its report directly instead of re-validating:
-        // the thrown diagnostics are the combined parse + validation diagnostics.
-        if (failOnValidationError && !parsed.validationReport().valid()) {
-            ValidationReport report = parsed.validationReport();
-            String summary = report.errors().stream()
+        // Strict pre-conversion gate (maintainer decision 2026-12-12): any
+        // ERROR diagnostic from parsing OR attribute validation blocks
+        // conversion with 422 unless the caller explicitly opted into
+        // best-effort conversion (failOnValidationError=false).
+        // parseAndValidate() already ran the validators once, so reuse its
+        // combined parse + validation diagnostics directly.
+        List<ConversionDiagnostic> gateErrors = parsed.diagnostics().stream()
+                .filter(d -> d.severity() == io.einvoice.platform.conversion.entity.DiagnosticSeverity.ERROR)
+                .toList();
+        if (failOnValidationError && !gateErrors.isEmpty()) {
+            String summary = gateErrors.stream()
                     .map(d -> d.fieldPath() + " [" + d.code() + "]: " + d.message())
                     .limit(3)
                     .reduce((a, b) -> a + "; " + b)
                     .orElse("Document attribute validation failed");
             throw new ConversionException(422, "VALIDATION_FAILED",
-                    "Document failed attribute validation with " + report.errorCount() + " error(s): " + summary,
+                    "Document failed strict validation with " + gateErrors.size() + " error(s): " + summary,
                     parsed.diagnostics());
         }
 

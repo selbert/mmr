@@ -217,6 +217,49 @@ class InvoiceValidatorTest {
         assertEquals(3, diags.stream().filter(d -> "INVALID_PAYMENT_TERMS".equals(d.code())).count());
     }
 
+    @Test
+    void promotedStrictnessFailuresAreErrors() {
+        // Strict-by-default policy: missing invoice number, empty lines,
+        // arithmetic mismatches, negative payable and invalid payment
+        // identifiers are ERRORs (they block conversion), not warnings.
+        CanonicalInvoice bad = CanonicalInvoice.builder()
+                .issueDate(LocalDate.of(2026, 11, 20))
+                .currencyCode("CHF")
+                .seller(new Party("Seller AG", null, null, null, List.of(), null, null))
+                .buyer(new Party("Buyer AG", null, null, null, List.of(), null, null))
+                .paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER,
+                        "210000000003139471430009018", PaymentMeans.REF_TYPE_QRR,
+                        new BankAccount("CH9300762011623852958", null, "Seller", null), null))
+                .totals(new MonetaryTotals(null, null, null, null, null, null, null, null, new BigDecimal("-10.00")))
+                .build();
+
+        List<ConversionDiagnostic> diags = validator.validate(bad);
+        for (String code : List.of("MISSING_INVOICE_NUMBER", "EMPTY_INVOICE_LINES",
+                "NEGATIVE_PAYABLE_AMOUNT", "INVALID_IBAN_CHECKSUM", "INVALID_QRR_CHECKSUM")) {
+            assertTrue(diags.stream().anyMatch(d -> code.equals(d.code())
+                            && d.severity() == DiagnosticSeverity.ERROR),
+                    code + " must be an ERROR, got: " + diags);
+        }
+    }
+
+    @Test
+    void paymentSlipWithoutLinesButWithLineTotalIsNotEmpty() {
+        // Swiss QR-bill sources carry no line items but do carry totals;
+        // they must keep converting under strict validation.
+        CanonicalInvoice qrLike = CanonicalInvoice.builder()
+                .documentNumber("QR-1")
+                .issueDate(LocalDate.of(2026, 11, 20))
+                .currencyCode("CHF")
+                .seller(new Party("Seller AG", null, null, null, List.of(), null, null))
+                .buyer(new Party("Buyer AG", null, null, null, List.of(), null, null))
+                .totals(new MonetaryTotals(new BigDecimal("100.00"), null, null, new BigDecimal("100.00"),
+                        BigDecimal.ZERO, new BigDecimal("100.00"), null, null, new BigDecimal("100.00")))
+                .build();
+
+        assertTrue(codesOf(validator.validate(qrLike)).stream()
+                .noneMatch("EMPTY_INVOICE_LINES"::equals));
+    }
+
     private static Set<String> codesOf(List<ConversionDiagnostic> diagnostics) {
         return diagnostics.stream().map(ConversionDiagnostic::code).collect(Collectors.toSet());
     }

@@ -53,8 +53,9 @@ class ValidationSecurityAndOpsE2ETest {
                 .then()
                 .statusCode(200)
                 .body("valid", is(false))
-                .body("errorCount", greaterThanOrEqualTo(1))
-                .body("warningCount", greaterThanOrEqualTo(5))
+                // Strict validation: arithmetic mismatches and invalid
+                // IBAN/QRR checksums are ERRORs now, not warnings.
+                .body("errorCount", greaterThanOrEqualTo(5))
                 .body("diagnostics.code", hasItems(
                         "INVALID_CURRENCY",
                         "LINE_TOTAL_MISMATCH",
@@ -92,6 +93,18 @@ class ValidationSecurityAndOpsE2ETest {
                 .body("targetFormat", equalTo("YELLOWBILL_3"))
                 .body("verified", is(true))
                 .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH"));
+
+        // Raw endpoint with explicit best-effort opt-in converts and surfaces
+        // the diagnostic codes in response headers
+        given()
+                .contentType("application/xml")
+                .queryParam("targetFormat", "YELLOWBILL_3")
+                .queryParam("failOnValidationError", "false")
+                .body(invalidUbl)
+                .when().post("/api/v1/documents/convert")
+                .then()
+                .statusCode(200)
+                .header("X-Conversion-Diagnostic-Codes", containsString("INVALID_IBAN_CHECKSUM"));
 
         // Invoice with dueDate < issueDate, invalid ISO country code XX, and duplicate line IDs -> 422 VALIDATION_FAILED
         String badAttributesUbl = new String(readSample("/samples/sample-ubl-21.xml"), java.nio.charset.StandardCharsets.UTF_8)
