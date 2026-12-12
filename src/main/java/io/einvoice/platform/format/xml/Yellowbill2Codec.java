@@ -171,11 +171,11 @@ public class Yellowbill2Codec implements FormatCodec {
             String id = CodecUtils.nonBlankOrDefault(XmlHelper.text(li, "LineItemID"), String.valueOf(idx++));
             String name = CodecUtils.nonBlankOrDefault(XmlHelper.text(li, "ProductName"), XmlHelper.text(li, "Description"));
             String desc = XmlHelper.text(li, "Description");
-            BigDecimal qty = CodecUtils.nonNull(CodecUtils.parseDecimal(XmlHelper.text(li, "Quantity")), BigDecimal.ONE);
+            BigDecimal qty = CodecUtils.parseDecimal(XmlHelper.text(li, "Quantity"));
             String unit = CodecUtils.nonBlankOrDefault(XmlHelper.text(li, "Unit"), "C62");
             BigDecimal price = CodecUtils.parseDecimal(XmlHelper.text(li, "UnitPrice"));
             BigDecimal lineAmt = CodecUtils.parseDecimal(XmlHelper.text(li, "LineAmount"));
-            if (lineAmt == null && price != null) {
+            if (lineAmt == null && price != null && qty != null) {
                 lineAmt = price.multiply(qty);
             }
             BigDecimal taxRate = CodecUtils.parseDecimal(XmlHelper.text(li, "Tax", "Rate"));
@@ -220,7 +220,9 @@ public class Yellowbill2Codec implements FormatCodec {
         }
 
         String version = CodecUtils.nonBlankOrDefault(XmlHelper.text(root, "Header", "Version"), "2.0");
-        return new ParseResult<>(builder.build(), version, diagnostics);
+        CanonicalInvoice parsed = builder.build();
+        CodecUtils.warnOnMissingParsedValues(parsed, diagnostics);
+        return new ParseResult<>(parsed, version, diagnostics);
     }
 
     @Override
@@ -229,6 +231,8 @@ public class Yellowbill2Codec implements FormatCodec {
             throw new IllegalArgumentException("Yellowbill 2 codec supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "Yellowbill 2");
         Document doc = XmlHelper.newDocument();
 
         Element envelope = doc.createElement("Envelope");
@@ -322,7 +326,7 @@ public class Yellowbill2Codec implements FormatCodec {
         XmlHelper.append(doc, summary, "SubTotal", CodecUtils.formatAmount(net));
         Element taxWrap = XmlHelper.appendEmpty(doc, summary, "Tax");
         XmlHelper.append(doc, taxWrap, "TotalTax", CodecUtils.formatAmount(taxTotal));
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice)) {
+        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
             Element td = XmlHelper.appendEmpty(doc, taxWrap, "TaxDetail");
             XmlHelper.append(doc, td, "Rate", CodecUtils.formatRate(ts.ratePercent()));
             XmlHelper.append(doc, td, "BaseAmount", CodecUtils.formatAmount(ts.taxableAmount()));

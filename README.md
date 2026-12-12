@@ -26,7 +26,8 @@ A **Java 25** & **Quarkus 4.0** platform that automatically recognizes incoming 
   2. `FormatCodec.parse(...)` — transforms raw wire format into the canonical model
   3. `DocumentValidator` (`InvoiceValidator`, `OrderValidator`) — EN 16931 math, IBAN Mod-97, QRR Mod-10 recursive, and ISO 11649 SCOR checks
   4. `CapabilityLossAnalyzer` — compares populated source fields against target format capabilities and emits structured `WARNING`/`INFO` diagnostics
-  5. `FormatCodec.serialize(...)` — produces the target format (synthesizing summary line items or valid QRR/SCOR references when needed)
+  5. `FormatCodec.serialize(...)` — produces the target format (synthesizing a summary line item when the source has none; payment references are never invented — a Swiss QR-bill without a valid IBAN/QRR/SCOR is rejected)
+- **No silent numeric defaults**: a missing amount, price, quantity or tax rate is preserved as `null` in the canonical model and reported as a `MISSING_NUMERIC_VALUE` warning on parse; when a target format forces a derived/default value (0.00, quantity 1) that is reported as `MISSING_VALUE_DEFAULTED`. Genuine zero values do not warn. Yellowbill 3 carries document- and line-level allowances/charges in detail (`AllowanceCharge` elements), not just Summary totals.
 
 ### Orders
 

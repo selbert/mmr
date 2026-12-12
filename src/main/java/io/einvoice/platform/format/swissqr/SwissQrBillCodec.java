@@ -156,8 +156,17 @@ public class SwissQrBillCodec implements FormatCodec {
             BigDecimal tax = amount.subtract(net);
             builder.addTaxSubtotal(new TaxSubtotal(net, tax, TaxCategory.STANDARD, taxRate, null));
             builder.totals(new MonetaryTotals(net, null, null, net, tax, amount, null, null, amount));
-        } else if (amount != null) {
+        } else if (amount != null && taxRate != null && taxRate.compareTo(BigDecimal.ZERO) == 0) {
+            builder.addTaxSubtotal(new TaxSubtotal(amount, BigDecimal.ZERO, TaxCategory.ZERO_RATED, taxRate, null));
             builder.totals(new MonetaryTotals(amount, null, null, amount, BigDecimal.ZERO, amount, null, null, amount));
+        } else if (amount != null) {
+            // No VAT rate in the QR-bill: net/tax split is unknown. Preserve it
+            // as null instead of inventing a 0.00 tax total.
+            builder.totals(new MonetaryTotals(null, null, null, null, null, amount, null, null, amount));
+            CodecUtils.warnMissingNumericValue(diagnostics, null, "totals.taxTotalAmount");
+        } else {
+            // Open-amount QR-bill: payable amount is genuinely absent, not zero.
+            CodecUtils.warnMissingNumericValue(diagnostics, null, "totals.payableAmount");
         }
 
         String termsCode = swico.get("40");
@@ -261,6 +270,15 @@ public class SwissQrBillCodec implements FormatCodec {
             }
         }
 
+        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "Swiss QR-bill");
+        boolean payableKnown = (invoice.totals() != null
+                && (invoice.totals().payableAmount() != null || invoice.totals().taxInclusiveAmount() != null
+                || invoice.totals().taxExclusiveAmount() != null || invoice.totals().lineExtensionAmount() != null))
+                || invoice.lineItems().stream().anyMatch(item -> item.lineExtensionAmount() != null);
+        if (!payableKnown) {
+            CodecUtils.warnDefaultedNumericValue(diagnostics, null, "totals.payableAmount",
+                    "written as an open amount (empty) because no payable amount is known");
+        }
         String amountStr = payable != null && payable.compareTo(BigDecimal.ZERO) > 0
                 ? CodecUtils.formatAmount(payable) : "";
 
@@ -281,9 +299,22 @@ public class SwissQrBillCodec implements FormatCodec {
                 swico.put("30", digits.length() == 9 ? digits : vat);
             });
         }
-        List<TaxSubtotal> subs = CodecUtils.effectiveTaxSubtotals(invoice);
-        if (subs.size() == 1 && subs.getFirst().ratePercent() != null) {
-            swico.put("32", subs.getFirst().ratePercent().stripTrailingZeros().toPlainString());
+        // Swico field 32 only from a genuinely known rate: an explicit tax
+        // subtotal, or a single rate shared by all lines. Never invent 0.
+        BigDecimal knownRate = null;
+        if (invoice.taxSubtotals().size() == 1 && invoice.taxSubtotals().getFirst().ratePercent() != null) {
+            knownRate = invoice.taxSubtotals().getFirst().ratePercent();
+        } else if (!invoice.lineItems().isEmpty()
+                && invoice.lineItems().stream().allMatch(item -> item.taxRatePercent() != null)
+                && invoice.lineItems().stream().map(item -> item.taxRatePercent().stripTrailingZeros())
+                        .distinct().count() == 1) {
+            knownRate = invoice.lineItems().getFirst().taxRatePercent();
+        }
+        if (knownRate != null) {
+            swico.put("32", knownRate.stripTrailingZeros().toPlainString());
+        } else if (invoice.taxSubtotals().size() <= 1) {
+            CodecUtils.warnDefaultedNumericValue(diagnostics, null, "taxSubtotals[0].ratePercent",
+                    "omitted from Swico S1 field 32 rather than written as an invented 0 tax rate");
         }
         if (invoice.issueDate() != null && invoice.dueDate() != null) {
             long days = java.time.temporal.ChronoUnit.DAYS.between(invoice.issueDate(), invoice.dueDate());

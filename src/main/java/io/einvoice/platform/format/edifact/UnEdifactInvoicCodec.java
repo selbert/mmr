@@ -436,7 +436,7 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         builder.lineItems(lines);
         builder.taxSubtotals(taxSubtotals);
 
-        if (taxTotal == null && !taxSubtotals.isEmpty()) {
+        if (taxTotal == null && taxSubtotals.stream().anyMatch(ts -> ts.taxAmount() != null)) {
             taxTotal = taxSubtotals.stream()
                     .map(TaxSubtotal::taxAmount)
                     .filter(v -> v != null)
@@ -446,7 +446,9 @@ public class UnEdifactInvoicCodec implements FormatCodec {
                 netTotal, null, null, netTotal, taxTotal, grossTotal, null, null, grossTotal
         ));
 
-        return new ParseResult<>(builder.build(), detectedVersion, diagnostics);
+        CanonicalInvoice parsed = builder.build();
+        CodecUtils.warnOnMissingParsedValues(parsed, diagnostics);
+        return new ParseResult<>(parsed, detectedVersion, diagnostics);
     }
 
     @Override
@@ -455,6 +457,8 @@ public class UnEdifactInvoicCodec implements FormatCodec {
             throw new IllegalArgumentException("UN/EDIFACT INVOIC codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "UN/EDIFACT INVOIC");
         StringBuilder edi = new StringBuilder();
 
         LocalDate issueDate = invoice.issueDate() != null ? invoice.issueDate() : LocalDate.now();
@@ -586,7 +590,7 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         msgSegments.add("MOA+77:" + CodecUtils.formatAmount(CodecUtils.effectiveTaxInclusiveAmount(invoice)) + "'");
         msgSegments.add("MOA+9:" + CodecUtils.formatAmount(CodecUtils.effectivePayableAmount(invoice)) + "'");
 
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice)) {
+        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
             msgSegments.add("TAX+7+VAT+++:::" + CodecUtils.formatRate(ts.ratePercent()) + "+" + ts.category().code() + "'");
             msgSegments.add("MOA+125:" + CodecUtils.formatAmount(ts.taxableAmount()) + "'");
             msgSegments.add("MOA+124:" + CodecUtils.formatAmount(ts.taxAmount()) + "'");
@@ -737,7 +741,7 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         String id;
         String name;
         String description;
-        BigDecimal quantity = BigDecimal.ONE;
+        BigDecimal quantity;
         String unitCode = "C62";
         BigDecimal unitPrice;
         BigDecimal lineAmount;
@@ -749,13 +753,13 @@ public class UnEdifactInvoicCodec implements FormatCodec {
         String orderLineRef;
 
         LineItem toLineItem() {
-            BigDecimal qty = quantity != null ? quantity : BigDecimal.ONE;
+            BigDecimal qty = quantity;
             BigDecimal net = lineAmount;
             BigDecimal price = unitPrice;
-            if (net == null && price != null) {
+            if (net == null && price != null && qty != null) {
                 net = price.multiply(qty).setScale(2, RoundingMode.HALF_UP);
             }
-            if (price == null && net != null && qty.compareTo(BigDecimal.ZERO) != 0) {
+            if (price == null && net != null && qty != null && qty.compareTo(BigDecimal.ZERO) != 0) {
                 price = net.divide(qty, 2, RoundingMode.HALF_UP);
             }
             return new LineItem(

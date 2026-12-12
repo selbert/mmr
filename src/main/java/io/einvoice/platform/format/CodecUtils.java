@@ -118,6 +118,143 @@ public final class CodecUtils {
         return (int) java.time.temporal.ChronoUnit.DAYS.between(issueDate, dueDate);
     }
 
+    /**
+     * Warns that a numeric value was missing in the source document. The value is
+     * preserved as {@code null} in the canonical model (never silently replaced
+     * by 0, 0.00 or 1); downstream validation/conversion decides what to do.
+     */
+    public static void warnMissingNumericValue(List<ConversionDiagnostic> diagnostics,
+                                               BigDecimal value, String fieldPath) {
+        if (value == null) {
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_NUMERIC_VALUE", fieldPath,
+                    fieldPath + " is missing or unparseable in the source document; "
+                            + "it is preserved as null instead of being defaulted to 0."));
+        }
+    }
+
+    /**
+     * Warns that a numeric value needed by the target format is missing in the
+     * canonical model, so serializing will have to derive it or write a default
+     * (0.00 for amounts/rates, 1 for quantities). The default is never silent.
+     */
+    public static void warnDefaultedNumericValue(List<ConversionDiagnostic> diagnostics,
+                                                 BigDecimal value, String fieldPath, String defaultedTo) {
+        if (value == null) {
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", fieldPath,
+                    fieldPath + " is missing; the target format requires a value, so it will be "
+                            + defaultedTo + " instead of being carried over from the source."));
+        }
+    }
+
+    /**
+     * Parse-side audit: warns (MISSING_NUMERIC_VALUE) for every important numeric
+     * field that is absent in the canonical invoice, so a missing price, quantity,
+     * amount or tax rate is visible in diagnostics instead of later surfacing as
+     * an invented 0.00. Actual zero values in the source do not warn.
+     */
+    public static void warnOnMissingParsedValues(CanonicalInvoice invoice,
+                                                 List<ConversionDiagnostic> diagnostics) {
+        auditMissingValues(invoice, diagnostics, false);
+    }
+
+    /**
+     * Serialize-side audit: warns (MISSING_VALUE_DEFAULTED) for every important
+     * numeric field that is absent in the canonical invoice and will therefore be
+     * derived or defaulted (0.00 / quantity 1) by the target format writer.
+     * Actual zero values do not warn.
+     */
+    public static void warnOnMissingValuesToSerialize(CanonicalInvoice invoice,
+                                                      List<ConversionDiagnostic> diagnostics) {
+        auditMissingValues(invoice, diagnostics, true);
+    }
+
+    private static void auditMissingValues(CanonicalInvoice invoice,
+                                           List<ConversionDiagnostic> diagnostics, boolean serializing) {
+        for (int i = 0; i < invoice.lineItems().size(); i++) {
+            LineItem item = invoice.lineItems().get(i);
+            String path = "lineItems[" + i + "]";
+            auditField(diagnostics, item.quantity(), path + ".quantity", serializing, "defaulted to quantity 1");
+            auditField(diagnostics, item.unitPrice(), path + ".unitPrice", serializing,
+                    "derived from the line amount or defaulted to 0.00");
+            auditField(diagnostics, item.lineExtensionAmount(), path + ".lineExtensionAmount", serializing,
+                    "derived from quantity * unit price or defaulted to 0.00");
+            auditField(diagnostics, item.taxRatePercent(), path + ".taxRatePercent", serializing,
+                    "defaulted to a 0.00 tax rate or omitted");
+            for (int j = 0; j < item.allowancesCharges().size(); j++) {
+                auditField(diagnostics, item.allowancesCharges().get(j).amount(),
+                        path + ".allowancesCharges[" + j + "].amount", serializing, "defaulted to 0.00");
+            }
+        }
+        for (int i = 0; i < invoice.allowancesCharges().size(); i++) {
+            var ac = invoice.allowancesCharges().get(i);
+            String path = "allowancesCharges[" + i + "]";
+            auditField(diagnostics, ac.amount(), path + ".amount", serializing, "defaulted to 0.00 or omitted");
+            if (ac.taxCategory() != null) {
+                auditField(diagnostics, ac.taxRatePercent(), path + ".taxRatePercent", serializing,
+                        "defaulted to a 0.00 tax rate or omitted");
+            }
+        }
+        for (int i = 0; i < invoice.taxSubtotals().size(); i++) {
+            TaxSubtotal ts = invoice.taxSubtotals().get(i);
+            String path = "taxSubtotals[" + i + "]";
+            auditField(diagnostics, ts.taxableAmount(), path + ".taxableAmount", serializing, "defaulted to 0.00");
+            auditField(diagnostics, ts.taxAmount(), path + ".taxAmount", serializing, "defaulted to 0.00");
+            auditField(diagnostics, ts.ratePercent(), path + ".ratePercent", serializing,
+                    "defaulted to a 0.00 tax rate or omitted");
+        }
+        if (!serializing) {
+            if (invoice.totals() == null || invoice.totals().payableAmount() == null) {
+                warnMissingNumericValue(diagnostics, null, "totals.payableAmount");
+            }
+        } else if (!payableAmountIsDerivable(invoice)) {
+            warnDefaultedNumericValue(diagnostics, null, "totals.payableAmount", "defaulted to 0.00");
+        }
+    }
+
+    private static void auditField(List<ConversionDiagnostic> diagnostics, BigDecimal value,
+                                   String fieldPath, boolean serializing, String defaultedTo) {
+        if (value != null) {
+            return;
+        }
+        if (serializing) {
+            warnDefaultedNumericValue(diagnostics, null, fieldPath, defaultedTo);
+        } else {
+            warnMissingNumericValue(diagnostics, null, fieldPath);
+        }
+    }
+
+    /**
+     * Warns when line-level allowances/charges cannot be expressed by a target
+     * format, so they are not dropped silently. Document-level allowances are
+     * covered by CapabilityLossAnalyzer / the ALLOWANCES_CHARGES capability.
+     */
+    public static void warnIfLineAllowancesUnsupported(CanonicalInvoice invoice,
+                                                       List<ConversionDiagnostic> diagnostics,
+                                                       String targetFormat) {
+        for (int i = 0; i < invoice.lineItems().size(); i++) {
+            if (!invoice.lineItems().get(i).allowancesCharges().isEmpty()) {
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_LINE_ALLOWANCES_CHARGES",
+                        "lineItems[" + i + "].allowancesCharges",
+                        "Line-level allowances/charges on lineItems[" + i + "] cannot be expressed in "
+                                + targetFormat + " and will not be written."));
+            }
+        }
+    }
+
+    private static boolean payableAmountIsDerivable(CanonicalInvoice invoice) {
+        MonetaryTotals t = invoice.totals();
+        if (t != null && (t.payableAmount() != null || t.taxInclusiveAmount() != null
+                || t.taxExclusiveAmount() != null || t.lineExtensionAmount() != null)) {
+            return true;
+        }
+        return invoice.lineItems().stream().anyMatch(item -> item.lineExtensionAmount() != null);
+    }
+
+    /**
+     * Formats an amount with two decimals. NOTE: {@code null} becomes "0.00" —
+     * callers serializing a possibly-missing amount must warn first via
+     * {@link #warnOnMissingValuesToSerialize} so the default is never silent.
+     */
     public static String formatAmount(BigDecimal value) {
         return (value == null ? BigDecimal.ZERO : value).setScale(2, RoundingMode.HALF_UP).toPlainString();
     }
@@ -189,6 +326,10 @@ public final class CodecUtils {
         BigDecimal net = effectiveTaxExclusiveAmount(invoice);
         BigDecimal rate = invoice.taxSubtotals().isEmpty() ? BigDecimal.ZERO
                 : nonNull(invoice.taxSubtotals().getFirst().ratePercent(), BigDecimal.ZERO);
+        if (invoice.taxSubtotals().isEmpty() || invoice.taxSubtotals().getFirst().ratePercent() == null) {
+            warnDefaultedNumericValue(diagnostics, null, "lineItems[0].taxRatePercent",
+                    "defaulted to a 0.00 tax rate on the synthesized summary line");
+        }
         TaxCategory category = invoice.taxSubtotals().isEmpty() ? TaxCategory.STANDARD
                 : invoice.taxSubtotals().getFirst().category();
         String description = !invoice.notes().isEmpty() ? invoice.notes().getFirst()
@@ -220,13 +361,32 @@ public final class CodecUtils {
      * Derives coherent tax subtotals from either explicit subtotals, line items, or header totals.
      */
     public static List<TaxSubtotal> effectiveTaxSubtotals(CanonicalInvoice invoice) {
+        return effectiveTaxSubtotals(invoice, null);
+    }
+
+    /**
+     * As {@link #effectiveTaxSubtotals(CanonicalInvoice)}, but warns into
+     * {@code diagnostics} (when non-null) whenever a missing tax rate or line
+     * amount has to be defaulted to zero to synthesize a subtotal.
+     */
+    public static List<TaxSubtotal> effectiveTaxSubtotals(CanonicalInvoice invoice,
+                                                          List<ConversionDiagnostic> diagnostics) {
         if (!invoice.taxSubtotals().isEmpty()) {
             return invoice.taxSubtotals();
         }
         if (!invoice.lineItems().isEmpty()) {
             Map<String, TaxSubtotal> grouped = new LinkedHashMap<>();
-            for (LineItem item : invoice.lineItems()) {
+            for (int i = 0; i < invoice.lineItems().size(); i++) {
+                LineItem item = invoice.lineItems().get(i);
                 TaxCategory cat = item.taxCategory() != null ? item.taxCategory() : TaxCategory.STANDARD;
+                if (diagnostics != null && item.taxRatePercent() == null) {
+                    warnDefaultedNumericValue(diagnostics, null, "taxSubtotals.ratePercent",
+                            "defaulted to a 0.00 tax rate (lineItems[" + i + "].taxRatePercent is missing)");
+                }
+                if (diagnostics != null && item.lineExtensionAmount() == null) {
+                    warnDefaultedNumericValue(diagnostics, null, "taxSubtotals.taxableAmount",
+                            "defaulted to 0.00 (lineItems[" + i + "].lineExtensionAmount is missing)");
+                }
                 BigDecimal rate = nonNull(item.taxRatePercent(), BigDecimal.ZERO);
                 String key = cat.code() + ":" + rate.stripTrailingZeros().toPlainString();
                 BigDecimal lineNet = nonNull(item.lineExtensionAmount(), BigDecimal.ZERO);
@@ -243,6 +403,11 @@ public final class CodecUtils {
         }
         BigDecimal net = effectiveTaxExclusiveAmount(invoice);
         BigDecimal tax = effectiveTaxTotalAmount(invoice);
+        if (diagnostics != null && (invoice.totals() == null || invoice.totals().taxTotalAmount() == null)
+                && net.compareTo(BigDecimal.ZERO) != 0) {
+            warnDefaultedNumericValue(diagnostics, null, "totals.taxTotalAmount",
+                    "defaulted to 0.00 tax on the synthesized tax subtotal");
+        }
         BigDecimal rate = BigDecimal.ZERO;
         if (net.compareTo(BigDecimal.ZERO) > 0 && tax.compareTo(BigDecimal.ZERO) > 0) {
             rate = tax.multiply(BigDecimal.valueOf(100)).divide(net, 2, RoundingMode.HALF_UP);
