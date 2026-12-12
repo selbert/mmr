@@ -53,9 +53,20 @@ Orders are no longer just an extension point: `UBL_ORDER` (OASIS UBL 2.1 Order, 
 ```
 
 Once running:
-- **Swagger UI**: http://localhost:8080/q/swagger-ui
+- **Swagger UI**: http://localhost:8080/q/swagger-ui (dev/test profiles only — not included in production builds)
 - **OpenAPI Spec**: http://localhost:8080/q/openapi
 - **Health**: http://localhost:8080/q/health
+
+## Security
+
+The API ships **without authentication or authorization**: anyone who can
+reach the HTTP port can detect, parse, validate and convert documents.
+Swagger UI is only included in the dev/test profiles, but the OpenAPI
+document (`/q/openapi`) and the conversion endpoints themselves are exposed
+in production. Do not expose the service directly to untrusted networks —
+deploy it behind an API gateway or reverse proxy that provides
+authentication, authorization, TLS and rate limiting, or restrict it to a
+trusted internal network.
 
 ## Docker
 
