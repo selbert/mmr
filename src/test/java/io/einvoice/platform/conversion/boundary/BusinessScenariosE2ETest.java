@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
@@ -196,7 +195,7 @@ class BusinessScenariosE2ETest {
     }
 
     @Test
-    void warnsWhenConvertingNonChfEurCurrencyToSwissQrBill() throws IOException {
+    void rejectsNonChfEurCurrencyToSwissQrBill() throws IOException {
         String usdUbl = new String(readSample("/samples/sample-ubl-21.xml"), StandardCharsets.UTF_8)
                 .replace(">CHF<", ">USD<")
                 .replace("currencyID=\"CHF\"", "currencyID=\"USD\"");
@@ -206,9 +205,8 @@ class BusinessScenariosE2ETest {
                 .body(new ConversionRequestDto(usdUbl, null, "SWISS_QR_BILL", null, null, null))
                 .when().post("/api/v1/documents/convert/detailed")
                 .then()
-                .statusCode(200)
-                .body("diagnostics.code", hasItem("SWISS_QR_UNSUPPORTED_CURRENCY"))
-                .body("outputText", containsString("\r\nUSD\r\n"));
+                .statusCode(422)
+                .body("errorCode", equalTo("SWISS_QR_UNSUPPORTED_CURRENCY"));
     }
 
     private byte[] readSample(String path) throws IOException {
