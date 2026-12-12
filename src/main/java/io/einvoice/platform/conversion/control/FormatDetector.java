@@ -71,7 +71,7 @@ public class FormatDetector {
     private static final String NS_UBL_INVOICE = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
     private static final String NS_UBL_CREDIT_NOTE = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2";
     private static final String NS_UBL_ORDER = "urn:oasis:names:specification:ubl:schema:xsd:Order-2";
-    private static final String NS_CII = "urn:un:uncefact:uncefact:data:standard:CrossIndustryInvoice:100";
+    private static final String NS_CII = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100";
 
     private static final Set<FormatId> BUILT_IN_FORMATS = Set.of(
             FormatId.YELLOWBILL_2, FormatId.YELLOWBILL_3, FormatId.UBL_21, FormatId.UBL_ORDER,

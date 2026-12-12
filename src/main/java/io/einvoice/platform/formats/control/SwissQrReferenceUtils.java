@@ -1,5 +1,7 @@
 package io.einvoice.platform.formats.control;
 
+import io.einvoice.platform.documents.entity.PaymentMeans;
+
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -123,6 +125,26 @@ public final class SwissQrReferenceUtils {
             }
         }
         return new BigInteger(numeric.toString()).mod(BigInteger.valueOf(97)).intValue() == 1;
+    }
+
+    /**
+     * Infers the structured reference type of a payment reference from its
+     * content, for formats that carry the reference but no explicit type
+     * (SAP IDoc, UN/EDIFACT, Yellowbill without ReferenceType). Only
+     * checksum-valid references are classified: a 27-digit reference with a
+     * valid Mod-10 check digit is QRR, an ISO 11649 reference with valid
+     * check digits is SCOR, everything else (including blank) is NON.
+     * An RF-prefixed string with bad check digits is deliberately not
+     * promoted to SCOR.
+     */
+    public static String inferReferenceType(String reference) {
+        if (isValidQrr(reference)) {
+            return PaymentMeans.REF_TYPE_QRR;
+        }
+        if (isValidScor(reference)) {
+            return PaymentMeans.REF_TYPE_SCOR;
+        }
+        return PaymentMeans.REF_TYPE_NON;
     }
 
     /**
