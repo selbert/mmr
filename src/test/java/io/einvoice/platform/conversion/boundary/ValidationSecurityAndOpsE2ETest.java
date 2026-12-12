@@ -127,17 +127,18 @@ class ValidationSecurityAndOpsE2ETest {
                 </Invoice>
                 """;
 
-        // /detect must refuse DTD parsing and never recognize or expand entity
+        // /detect must surface the DOCTYPE rejection, not report a plain
+        // "not detected", and never expand the entity
         given()
                 .contentType("application/xml")
                 .body(xxePayload)
                 .when().post("/api/v1/documents/detect")
                 .then()
-                .statusCode(200)
-                .body("detected", is(false))
+                .statusCode(422)
+                .body("errorCode", equalTo("XML_DOCTYPE_NOT_ALLOWED"))
                 .body(not(containsString("localhost")));
 
-        // /parse with explicit sourceFormat must reject DTD with 422 PARSE_ERROR
+        // /parse with explicit sourceFormat must reject DTD with the same code
         given()
                 .contentType("application/xml")
                 .queryParam("sourceFormat", "UBL_21")
@@ -145,10 +146,11 @@ class ValidationSecurityAndOpsE2ETest {
                 .when().post("/api/v1/documents/parse")
                 .then()
                 .statusCode(422)
-                .body("errorCode", equalTo("PARSE_ERROR"))
+                .body("errorCode", equalTo("XML_DOCTYPE_NOT_ALLOWED"))
                 .body(not(containsString("127.0.0.1")));
 
-        // /convert must reject with 422 UNRECOGNIZED_FORMAT
+        // /convert on the auto-detect path must surface the DOCTYPE
+        // rejection instead of masking it as UNRECOGNIZED_FORMAT
         given()
                 .contentType("application/xml")
                 .queryParam("targetFormat", "ZUGFERD_CII")
@@ -156,7 +158,31 @@ class ValidationSecurityAndOpsE2ETest {
                 .when().post("/api/v1/documents/convert")
                 .then()
                 .statusCode(422)
-                .body("errorCode", equalTo("UNRECOGNIZED_FORMAT"));
+                .body("errorCode", equalTo("XML_DOCTYPE_NOT_ALLOWED"));
+    }
+
+    @Test
+    void surfacesXmlLimitExceededOnAutoDetectPath() {
+        // Depth 150 exceeds app.xml.max-depth=100; without an explicit
+        // sourceFormat this used to be masked as UNRECOGNIZED_FORMAT.
+        String deepXml = "<a>".repeat(150) + "x" + "</a>".repeat(150);
+
+        given()
+                .contentType("application/xml")
+                .body(deepXml)
+                .when().post("/api/v1/documents/detect")
+                .then()
+                .statusCode(422)
+                .body("errorCode", equalTo("XML_LIMIT_EXCEEDED"));
+
+        given()
+                .contentType("application/xml")
+                .queryParam("targetFormat", "ZUGFERD_CII")
+                .body(deepXml)
+                .when().post("/api/v1/documents/convert")
+                .then()
+                .statusCode(422)
+                .body("errorCode", equalTo("XML_LIMIT_EXCEEDED"));
     }
 
     @Test

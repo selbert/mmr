@@ -55,6 +55,10 @@ public class FormatDetector {
         try {
             DetectionResult result = codec.detect(rawContent, fileNameHint);
             return result != null ? result : DetectionResult.noMatch(codec.descriptor().id());
+        } catch (ConversionException e) {
+            // Structured rejections (XML limits, DOCTYPE/XXE) must surface
+            // with their own status/code, not as UNRECOGNIZED_FORMAT.
+            throw e;
         } catch (Exception e) {
             return DetectionResult.noMatch(codec.descriptor().id());
         }
