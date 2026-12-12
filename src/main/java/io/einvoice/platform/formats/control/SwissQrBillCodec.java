@@ -80,7 +80,7 @@ public class SwissQrBillCodec implements FormatCodec {
                 && "SPC".equals(lines[0].trim())
                 && "0200".equals(lines[1].trim())
                 && "1".equals(lines[2].trim())) {
-            boolean hasEpd = "EPD".equals(lines[30].trim());
+            boolean hasEpd = lines.length > 30 && "EPD".equals(lines[30].trim());
             double conf = hasEpd ? 0.99 : 0.92;
             return new DetectionResult(FormatId.SWISS_QR_BILL, DocumentType.INVOICE, conf, lines[1].trim(),
                     "Matched Swiss QR-bill SPC 0200 header" + (hasEpd ? " and EPD trailer" : ""));
@@ -193,9 +193,18 @@ public class SwissQrBillCodec implements FormatCodec {
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
 
         String currency = CodecUtils.nonBlankOrDefault(invoice.currencyCode(), "CHF").toUpperCase();
-        if (!"CHF".equals(currency) && !"EUR".equals(currency)) {
-            diagnostics.add(ConversionDiagnostic.warning("SWISS_QR_UNSUPPORTED_CURRENCY", "currencyCode",
-                    "Swiss QR-bill only permits CHF or EUR; found '" + currency + "' (retained as-is, review before payment processing)."));
+        if (invoice.currencyCode() == null || invoice.currencyCode().isBlank()) {
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", "currencyCode",
+                    "currencyCode is missing; the Swiss QR-bill requires a currency, so it will be "
+                            + "defaulted to CHF instead of being carried over from the source."));
+        } else if (!"CHF".equals(currency) && !"EUR".equals(currency)) {
+            // SPC 0200 permits CHF and EUR only; emitting any other currency
+            // would produce a QR-bill no Swiss payment system accepts.
+            throw new ConversionException(422, "SWISS_QR_UNSUPPORTED_CURRENCY",
+                    "Swiss QR-bill only permits CHF or EUR; found '" + currency + "'. "
+                            + "Convert the invoice currency before generating a QR-bill.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_UNSUPPORTED_CURRENCY", "currencyCode",
+                            "Currency '" + currency + "' cannot be carried by a Swiss QR-bill (CHF/EUR only).")));
         }
 
         // Fail closed on payments: a Swiss QR-bill is a payment instruction.
@@ -233,6 +242,28 @@ public class SwissQrBillCodec implements FormatCodec {
                     "Swiss QR-bill requires a valid IBAN (ISO 13616 Mod-97); got '" + iban + "'.",
                     List.of(ConversionDiagnostic.error("SWISS_QR_INVALID_IBAN", "paymentMeans.bankAccount.iban",
                             "IBAN failed the Mod-97 check.")));
+        }
+
+        if (!(iban.startsWith("CH") || iban.startsWith("LI"))) {
+            throw new ConversionException(422, "SWISS_QR_UNSUPPORTED_IBAN_COUNTRY",
+                    "Swiss QR-bill requires a Swiss or Liechtenstein IBAN (CH/LI); got '" + iban + "'.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_UNSUPPORTED_IBAN_COUNTRY",
+                            "paymentMeans.bankAccount.iban",
+                            "Only CH/LI IBANs can be used on a Swiss QR-bill.")));
+        }
+        if (iban.length() != 21) {
+            throw new ConversionException(422, "SWISS_QR_INVALID_IBAN",
+                    "Swiss QR-bill requires a 21-character CH/LI IBAN; got '" + iban + "'.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_INVALID_IBAN", "paymentMeans.bankAccount.iban",
+                            "CH/LI IBAN must be 21 characters long.")));
+        }
+
+        if (invoice.seller() == null || invoice.seller().name() == null || invoice.seller().name().isBlank()) {
+            throw new ConversionException(422, "SWISS_QR_MISSING_CREDITOR",
+                    "Swiss QR-bill requires a creditor name; the source invoice has no seller name. "
+                            + "Refusing to invent a creditor for a payment instruction.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_MISSING_CREDITOR", "seller.name",
+                            "Source invoice had no creditor (seller) name.")));
         }
 
         boolean qrIban = SwissQrReferenceUtils.isQrIban(iban);
@@ -277,6 +308,15 @@ public class SwissQrBillCodec implements FormatCodec {
         if (!payableKnown) {
             CodecUtils.warnDefaultedNumericValue(diagnostics, null, "totals.payableAmount",
                     "written as an open amount (empty) because no payable amount is known");
+        } else if (payable != null && payable.setScale(2, RoundingMode.HALF_UP).compareTo(BigDecimal.ZERO) == 0) {
+            // A known zero payable must not silently become an open-amount
+            // bill the payer could fill in with any amount.
+            throw new ConversionException(422, "SWISS_QR_ZERO_AMOUNT",
+                    "Swiss QR-bill cannot represent a zero payable amount; "
+                            + "an empty amount would turn it into an open-amount bill. "
+                            + "There is nothing to pay on this invoice.",
+                    List.of(ConversionDiagnostic.error("SWISS_QR_ZERO_AMOUNT", "totals.payableAmount",
+                            "Zero payable amount cannot be converted to Swiss QR-bill.")));
         }
         String amountStr = payable != null && payable.compareTo(BigDecimal.ZERO) > 0
                 ? CodecUtils.formatAmount(payable) : "";
@@ -335,15 +375,23 @@ public class SwissQrBillCodec implements FormatCodec {
                 swico.put("40", "0:" + days);
             }
         }
-        String billingInfo = SwissQrReferenceUtils.buildSwicoS1(swico);
+        List<String> droppedSwicoSegments = new ArrayList<>();
+        String billingInfo = SwissQrReferenceUtils.buildSwicoS1(swico, droppedSwicoSegments);
+        for (String droppedKey : droppedSwicoSegments) {
+            diagnostics.add(ConversionDiagnostic.warning("LOSS_SWICO_SEGMENT", "billingInfo." + droppedKey,
+                    "Swico S1 segment /" + droppedKey + "/ did not fit the 140-character billing-info "
+                            + "limit and was omitted from the Swiss QR-bill."));
+        }
 
         String unstructuredMsg = "";
         if (invoice.paymentMeans() != null && invoice.paymentMeans().remittanceInformation() != null) {
-            unstructuredMsg = truncate(invoice.paymentMeans().remittanceInformation(), 140);
+            unstructuredMsg = truncate(invoice.paymentMeans().remittanceInformation(), 140,
+                    diagnostics, "paymentMeans.remittanceInformation");
         } else if (!invoice.notes().isEmpty()) {
-            unstructuredMsg = truncate(invoice.notes().getFirst(), 140);
+            unstructuredMsg = truncate(invoice.notes().getFirst(), 140, diagnostics, "notes[0]");
         } else if (invoice.documentNumber() != null) {
-            unstructuredMsg = truncate("Invoice " + invoice.documentNumber(), 140);
+            unstructuredMsg = truncate("Invoice " + invoice.documentNumber(), 140,
+                    diagnostics, "documentNumber");
         }
 
         List<String> out = new ArrayList<>(32);
@@ -351,14 +399,14 @@ public class SwissQrBillCodec implements FormatCodec {
         out.add("0200");
         out.add("1");
         out.add(iban);
-        appendQrParty(out, invoice.seller(), true);
+        appendQrParty(out, invoice.seller(), true, diagnostics, "seller");
         // Ultimate creditor (7 empty lines per spec)
         for (int i = 0; i < 7; i++) {
             out.add("");
         }
         out.add(amountStr);
         out.add(currency);
-        appendQrParty(out, invoice.buyer(), false);
+        appendQrParty(out, invoice.buyer(), false, diagnostics, "buyer");
         out.add(refType);
         out.add(reference);
         out.add(unstructuredMsg);
@@ -404,21 +452,18 @@ public class SwissQrBillCodec implements FormatCodec {
         return new Party(name, null, null, null, List.of(), addr.isEmpty() ? null : addr, null);
     }
 
-    private void appendQrParty(List<String> out, Party party, boolean required) {
-        if (party == null || (party.name() == null && (party.address() == null || party.address().isEmpty()))) {
-            if (!required) {
-                for (int i = 0; i < 7; i++) {
-                    out.add("");
-                }
-                return;
+    private void appendQrParty(List<String> out, Party party, boolean required,
+                               List<ConversionDiagnostic> diagnostics, String fieldPrefix) {
+        if (party == null || party.name() == null || party.name().isBlank()) {
+            // Creditor presence is enforced before serialization; an unnamed
+            // debtor is omitted rather than invented ("Unknown").
+            if (!required && party != null) {
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_BUYER_PARTY", fieldPrefix + ".name",
+                        "Buyer has no name and cannot be written as QR-bill debtor; the debtor block was omitted."));
             }
-            out.add("S");
-            out.add("Unknown Creditor");
-            out.add("");
-            out.add("");
-            out.add("0000");
-            out.add("Unknown");
-            out.add("CH");
+            for (int i = 0; i < 7; i++) {
+                out.add("");
+            }
             return;
         }
         PostalAddress a = party.address();
@@ -431,12 +476,22 @@ public class SwissQrBillCodec implements FormatCodec {
             street = street.substring(0, lastSpace).trim();
         }
         out.add("S");
-        out.add(truncate(CodecUtils.nonBlankOrDefault(party.name(), "Unknown"), 70));
-        out.add(truncate(street, 70));
-        out.add(truncate(bldg, 16));
-        out.add(truncate(a != null ? CodecUtils.nonBlankOrDefault(a.postalCode(), "") : "", 16));
-        out.add(truncate(a != null ? CodecUtils.nonBlankOrDefault(a.city(), "") : "", 35));
-        out.add(a != null && a.countryCode() != null ? a.countryCode().toUpperCase() : "CH");
+        out.add(truncate(party.name(), 70, diagnostics, fieldPrefix + ".name"));
+        out.add(truncate(street, 70, diagnostics, fieldPrefix + ".address.streetName"));
+        out.add(truncate(bldg, 16, diagnostics, fieldPrefix + ".address.buildingNumber"));
+        out.add(truncate(a != null ? CodecUtils.nonBlankOrDefault(a.postalCode(), "") : "", 16,
+                diagnostics, fieldPrefix + ".address.postalCode"));
+        out.add(truncate(a != null ? CodecUtils.nonBlankOrDefault(a.city(), "") : "", 35,
+                diagnostics, fieldPrefix + ".address.city"));
+        if (a != null && a.countryCode() != null && !a.countryCode().isBlank()) {
+            out.add(a.countryCode().toUpperCase());
+        } else {
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                    fieldPrefix + ".address.countryCode",
+                    fieldPrefix + ".address.countryCode is missing; the Swiss QR-bill requires a country, "
+                            + "so it will be defaulted to CH instead of being carried over from the source."));
+            out.add("CH");
+        }
     }
 
     private static String line(String[] lines, int index) {
@@ -447,12 +502,17 @@ public class SwissQrBillCodec implements FormatCodec {
         return val.isEmpty() ? null : val;
     }
 
-    private static String truncate(String s, int max) {
+    private static String truncate(String s, int max, List<ConversionDiagnostic> diagnostics, String fieldPath) {
         if (s == null) {
             return "";
         }
         String clean = s.replace("\r", " ").replace("\n", " ").trim();
-        return clean.length() <= max ? clean : clean.substring(0, max);
+        if (clean.length() <= max) {
+            return clean;
+        }
+        diagnostics.add(ConversionDiagnostic.warning("LOSS_FIELD_TRUNCATED", fieldPath,
+                fieldPath + " exceeds the Swiss QR-bill limit of " + max + " characters and was truncated."));
+        return clean.substring(0, max);
     }
 
     private static Integer parseSwicoNetDays(String termsCode) {

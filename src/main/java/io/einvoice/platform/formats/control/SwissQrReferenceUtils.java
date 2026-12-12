@@ -190,6 +190,16 @@ public final class SwissQrReferenceUtils {
      * Builds a Swico S1 billing info string truncated safely to the Swiss QR-bill 140-char limit.
      */
     public static String buildSwicoS1(Map<String, String> tags) {
+        return buildSwicoS1(tags, null);
+    }
+
+    /**
+     * As {@link #buildSwicoS1(Map)}, additionally collecting the keys of
+     * segments that did not fit the 140-character limit into
+     * {@code droppedKeys} (when non-null) so callers can warn instead of
+     * dropping billing metadata silently.
+     */
+    public static String buildSwicoS1(Map<String, String> tags, java.util.List<String> droppedKeys) {
         if (tags == null || tags.isEmpty()) {
             return "";
         }
@@ -203,6 +213,8 @@ public final class SwissQrReferenceUtils {
             String segment = "/" + entry.getKey() + "/" + escaped;
             if (sb.length() + segment.length() <= 140) {
                 sb.append(segment);
+            } else if (droppedKeys != null) {
+                droppedKeys.add(entry.getKey());
             }
         }
         return sb.length() > 4 ? sb.toString() : "";
