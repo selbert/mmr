@@ -5,13 +5,15 @@
 # The native binary is produced at target/<artifact>-runner, e.g.
 # target/einvoice-converter-platform-1.0.0-SNAPSHOT-runner.
 #
-# Base image is the Quarkus micro image, not plain ubi-micro: the native
-# binary dynamically links libz.so.1, which ubi-micro does not ship, so the
-# container exited immediately with
-# "/work/application: error while loading shared libraries: libz.so.1".
-# quarkus-micro-image is ubi-micro plus the libraries Quarkus native
-# binaries need.
-FROM quay.io/quarkus/quarkus-micro-image:2.0
+# Base image choice is constrained by the binary's dynamic links:
+# - ubi9/ubi-micro: right glibc (2.34, matching the GraalVM builder
+#   container) but no libz.so.1, so the container exited with
+#   "error while loading shared libraries: libz.so.1".
+# - quay.io/quarkus/quarkus-micro-image:2.0: ships libz, but it is
+#   ubi8-based (glibc 2.28), so the container exited with
+#   "version `GLIBC_2.34' not found (required by ./application)".
+# - ubi9/ubi-minimal: glibc 2.34 and libz, slightly larger than micro.
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.6
 WORKDIR /work/
 RUN chown 1001 /work \
   && chmod "g+rwX" /work \
