@@ -103,6 +103,7 @@ public class SwissQrBillCodec implements FormatCodec {
         String iban = line(lines, 3);
         Party creditor = parseQrParty(lines, 4);
         BigDecimal amount = CodecUtils.parseDecimal(line(lines, 18));
+        CodecUtils.warnDefaultedIdentity(diagnostics, line(lines, 19), "currencyCode", "\"CHF\"");
         String currency = CodecUtils.nonBlankOrDefault(line(lines, 19), "CHF");
         Party debtor = parseQrParty(lines, 20);
         String refType = CodecUtils.nonBlankOrDefault(line(lines, 27), PaymentMeans.REF_TYPE_NON);
@@ -237,6 +238,10 @@ public class SwissQrBillCodec implements FormatCodec {
                     List.of(ConversionDiagnostic.error("SWISS_QR_CREDIT_NOTE_UNSUPPORTED", "typeCode",
                             "Credit notes cannot be converted to Swiss QR-bill.")));
         }
+
+        // Credit notes are rejected above; any other non-commercial type (debit,
+        // corrected, prepayment, self-billed) becomes a plain payment request.
+        CodecUtils.warnIfTypeCodeCollapsed(invoice, diagnostics, "Swiss QR-bill");
 
         BigDecimal payable = CodecUtils.effectivePayableAmount(invoice);
         if (payable != null && payable.compareTo(BigDecimal.ZERO) < 0) {

@@ -2,6 +2,7 @@ package io.einvoice.platform.formats.control;
 
 import io.einvoice.platform.documents.entity.AllowanceCharge;
 import io.einvoice.platform.documents.entity.CanonicalInvoice;
+import io.einvoice.platform.documents.entity.InvoiceTypeCode;
 import io.einvoice.platform.documents.entity.LineItem;
 import io.einvoice.platform.documents.entity.MonetaryTotals;
 import io.einvoice.platform.documents.entity.PaymentTerms;
@@ -149,29 +150,190 @@ public final class CodecUtils {
     }
 
     /**
+     * Warns that an identity value (document number, currency, party id, line
+     * name, ...) was missing and an invented default is being written instead,
+     * so a placeholder such as INV-UNKNOWN, CHF/EUR, SENDER or "Item" is never
+     * silent. {@code defaultedTo} describes the invented value, e.g.
+     * {@code "\"INV-UNKNOWN\""} or {@code "today's date"}.
+     */
+    public static void warnDefaultedIdentity(List<ConversionDiagnostic> diagnostics,
+                                             String value, String fieldPath, String defaultedTo) {
+        if (value == null || value.isBlank()) {
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", fieldPath,
+                    fieldPath + " is missing; the target format requires a value, so it will be "
+                            + "defaulted to " + defaultedTo
+                            + " instead of being carried over from the source."));
+        }
+    }
+
+    /**
+     * Parses a document type code (UNTDID 1001 or a known alias such as CRME,
+     * INVO, INVOICE or CREDITNOTE) without silently collapsing unknown codes
+     * to a commercial invoice: a blank code warns MISSING_VALUE_DEFAULTED and
+     * an unrecognized non-blank code warns LOSS_TYPE_CODE; both fall back to
+     * {@link InvoiceTypeCode#COMMERCIAL_INVOICE} (380), as before.
+     */
+    public static InvoiceTypeCode parseTypeCode(String raw, List<ConversionDiagnostic> diagnostics) {
+        if (raw == null || raw.isBlank()) {
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", "typeCode",
+                    "typeCode is missing in the source document; it will be defaulted to "
+                            + "380 (commercial invoice) instead of being carried over from the source."));
+            return InvoiceTypeCode.COMMERCIAL_INVOICE;
+        }
+        String normalized = raw.trim().toUpperCase();
+        for (InvoiceTypeCode value : InvoiceTypeCode.values()) {
+            if (value.unCode().equals(normalized)) {
+                return value;
+            }
+        }
+        return switch (normalized) {
+            case "CRME", "CREDIT", "CREDITNOTE", "CREDIT_NOTE", "GUTSCHRIFT" -> InvoiceTypeCode.CREDIT_NOTE;
+            case "DEBIT", "DEBITNOTE", "DEBIT_NOTE" -> InvoiceTypeCode.DEBIT_NOTE;
+            case "INVO", "INVOICE" -> InvoiceTypeCode.COMMERCIAL_INVOICE;
+            default -> {
+                diagnostics.add(ConversionDiagnostic.warning("LOSS_TYPE_CODE", "typeCode",
+                        "Document type code '" + raw.trim() + "' is not a recognized invoice type code; "
+                                + "it is collapsed to 380 (commercial invoice) and the original type is lost."));
+                yield InvoiceTypeCode.COMMERCIAL_INVOICE;
+            }
+        };
+    }
+
+    /**
+     * Parses a tax category code (UNCL5305) without silently collapsing
+     * unknown codes to standard-rated: a blank code warns
+     * MISSING_VALUE_DEFAULTED and an unrecognized non-blank code warns
+     * LOSS_TAX_CATEGORY; both fall back to {@link TaxCategory#STANDARD} (S),
+     * as before.
+     */
+    public static TaxCategory parseTaxCategory(String raw, List<ConversionDiagnostic> diagnostics,
+                                               String fieldPath) {
+        if (raw == null || raw.isBlank()) {
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", fieldPath,
+                    fieldPath + " is missing in the source document; it will be defaulted to "
+                            + "S (standard-rated) instead of being carried over from the source."));
+            return TaxCategory.STANDARD;
+        }
+        String normalized = raw.trim().toUpperCase();
+        for (TaxCategory category : TaxCategory.values()) {
+            if (category.code().equals(normalized) || category.name().equals(normalized)) {
+                return category;
+            }
+        }
+        diagnostics.add(ConversionDiagnostic.warning("LOSS_TAX_CATEGORY", fieldPath,
+                "Tax category code '" + raw.trim() + "' at " + fieldPath + " is not a recognized "
+                        + "UNCL5305 category; it is collapsed to S (standard-rated) and the original "
+                        + "category is lost."));
+        return TaxCategory.STANDARD;
+    }
+
+    /**
+     * Category code of a tax subtotal for serialization, defaulting a missing
+     * (null) category to S with a MISSING_VALUE_DEFAULTED warning instead of
+     * throwing a NullPointerException.
+     */
+    public static String taxCategoryCodeOrDefault(TaxSubtotal subtotal,
+                                                  List<ConversionDiagnostic> diagnostics, int index) {
+        if (subtotal.category() == null) {
+            String fieldPath = "taxSubtotals[" + index + "].category";
+            diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED", fieldPath,
+                    fieldPath + " is missing; the target format requires a tax category, so it will be "
+                            + "defaulted to S (standard-rated) instead of being carried over from the source."));
+            return TaxCategory.STANDARD.code();
+        }
+        return subtotal.category().code();
+    }
+
+    /**
+     * Warns when the invoice type cannot be expressed by a target format that
+     * only distinguishes commercial invoice from credit note (Yellowbill 2,
+     * SAP IDoc BSART, Swiss QR-bill payment request), so e.g. a debit note
+     * (383) does not silently become a plain invoice.
+     */
+    public static void warnIfTypeCodeCollapsed(CanonicalInvoice invoice,
+                                               List<ConversionDiagnostic> diagnostics, String targetFormat) {
+        InvoiceTypeCode type = invoice.typeCode();
+        if (type != InvoiceTypeCode.COMMERCIAL_INVOICE && type != InvoiceTypeCode.CREDIT_NOTE) {
+            diagnostics.add(ConversionDiagnostic.warning("LOSS_TYPE_CODE", "typeCode",
+                    "Document type " + type.unCode() + " (" + type.description() + ") cannot be expressed in "
+                            + targetFormat + ", which only distinguishes a commercial invoice from a credit "
+                            + "note; it will be written as a plain invoice/payment request and the original "
+                            + "type is lost."));
+        }
+    }
+
+    /**
+     * Warns per tax subtotal / line item when the tax category cannot survive
+     * a target format that carries no category and re-derives it from the tax
+     * rate (Yellowbill 2, SAP IDoc): only S and Z survive (0% rate becomes Z,
+     * anything else S), so E/AE/K/G/O collapse silently without this warning.
+     */
+    public static void warnIfTaxCategoryCollapsed(CanonicalInvoice invoice,
+                                                  List<ConversionDiagnostic> diagnostics, String targetFormat) {
+        for (int i = 0; i < invoice.taxSubtotals().size(); i++) {
+            warnIfCategoryCollapsed(invoice.taxSubtotals().get(i).category(),
+                    "taxSubtotals[" + i + "].category", diagnostics, targetFormat);
+        }
+        for (int i = 0; i < invoice.lineItems().size(); i++) {
+            warnIfCategoryCollapsed(invoice.lineItems().get(i).taxCategory(),
+                    "lineItems[" + i + "].taxCategory", diagnostics, targetFormat);
+        }
+    }
+
+    private static void warnIfCategoryCollapsed(TaxCategory category, String fieldPath,
+                                                List<ConversionDiagnostic> diagnostics, String targetFormat) {
+        if (category != null && category != TaxCategory.STANDARD && category != TaxCategory.ZERO_RATED) {
+            diagnostics.add(ConversionDiagnostic.warning("LOSS_TAX_CATEGORY", fieldPath,
+                    "Tax category " + category.code() + " at " + fieldPath + " does not survive "
+                            + targetFormat + ", which carries no tax category and re-derives it from the "
+                            + "tax rate (0% becomes Z, otherwise S); the original category is lost."));
+        }
+    }
+
+    /**
      * Parse-side audit: warns (MISSING_NUMERIC_VALUE) for every important numeric
      * field that is absent in the canonical invoice, so a missing price, quantity,
      * amount or tax rate is visible in diagnostics instead of later surfacing as
-     * an invented 0.00. Actual zero values in the source do not warn.
+     * an invented 0.00. Actual zero values in the source do not warn. Also warns
+     * (MISSING_VALUE_DEFAULTED) when identity values (document number, issue
+     * date, currency) are absent, because serializing will have to invent them.
+     * A currency the parser already defaulted is warned about at the parse site
+     * instead, where the raw value is still visible.
      */
     public static void warnOnMissingParsedValues(CanonicalInvoice invoice,
                                                  List<ConversionDiagnostic> diagnostics) {
-        auditMissingValues(invoice, diagnostics, false);
+        auditMissingValues(invoice, diagnostics, false, null);
     }
 
     /**
      * Serialize-side audit: warns (MISSING_VALUE_DEFAULTED) for every important
      * numeric field that is absent in the canonical invoice and will therefore be
      * derived or defaulted (0.00 / quantity 1) by the target format writer.
-     * Actual zero values do not warn.
+     * Actual zero values do not warn. Also warns for invented identity defaults
+     * (document number, issue date, line id/name), but not for the currency:
+     * use the overload with the codec's currency default for that.
      */
     public static void warnOnMissingValuesToSerialize(CanonicalInvoice invoice,
                                                       List<ConversionDiagnostic> diagnostics) {
-        auditMissingValues(invoice, diagnostics, true);
+        warnOnMissingValuesToSerialize(invoice, diagnostics, null);
+    }
+
+    /**
+     * As {@link #warnOnMissingValuesToSerialize(CanonicalInvoice, List)}, plus a
+     * MISSING_VALUE_DEFAULTED warning when the currency is missing and the codec
+     * will invent {@code currencyDefault} (e.g. CHF or EUR). A null
+     * {@code currencyDefault} disables the currency warning.
+     */
+    public static void warnOnMissingValuesToSerialize(CanonicalInvoice invoice,
+                                                      List<ConversionDiagnostic> diagnostics,
+                                                      String currencyDefault) {
+        auditMissingValues(invoice, diagnostics, true, currencyDefault);
     }
 
     private static void auditMissingValues(CanonicalInvoice invoice,
-                                           List<ConversionDiagnostic> diagnostics, boolean serializing) {
+                                           List<ConversionDiagnostic> diagnostics, boolean serializing,
+                                           String currencyDefault) {
+        auditIdentityValues(invoice, diagnostics, serializing, currencyDefault);
         for (int i = 0; i < invoice.lineItems().size(); i++) {
             LineItem item = invoice.lineItems().get(i);
             String path = "lineItems[" + i + "]";
@@ -210,6 +372,42 @@ public final class CodecUtils {
             }
         } else if (!payableAmountIsDerivable(invoice)) {
             warnDefaultedNumericValue(diagnostics, null, "totals.payableAmount", "defaulted to 0.00");
+        }
+    }
+
+    /**
+     * Identity counterpart of the numeric audit: document number, issue date,
+     * currency and line id/name are invented by the writers when missing
+     * (INV-UNKNOWN, today's date, a codec-specific currency, a generated line
+     * id, "Item"), so their absence must warn instead of passing silently.
+     * On the parse side the values stay null in the canonical model and the
+     * warning says they will be defaulted when serializing; a currency the
+     * parser already defaulted is warned about at the parse site, so here it
+     * only warns when it is still null (no CUX/header seen) or, on serialize,
+     * when the codec passes its currency default.
+     */
+    private static void auditIdentityValues(CanonicalInvoice invoice,
+                                            List<ConversionDiagnostic> diagnostics, boolean serializing,
+                                            String currencyDefault) {
+        warnDefaultedIdentity(diagnostics, invoice.documentNumber(), "documentNumber", "\"INV-UNKNOWN\"");
+        warnDefaultedIdentity(diagnostics,
+                invoice.issueDate() != null ? invoice.issueDate().toString() : null,
+                "issueDate", "today's date");
+        if (!serializing) {
+            warnDefaultedIdentity(diagnostics, invoice.currencyCode(), "currencyCode",
+                    "the target format's default currency");
+        } else if (currencyDefault != null) {
+            warnDefaultedIdentity(diagnostics, invoice.currencyCode(), "currencyCode",
+                    "\"" + currencyDefault + "\"");
+        }
+        if (serializing) {
+            for (int i = 0; i < invoice.lineItems().size(); i++) {
+                LineItem item = invoice.lineItems().get(i);
+                warnDefaultedIdentity(diagnostics, item.id(),
+                        "lineItems[" + i + "].id", "a generated sequential line id");
+                warnDefaultedIdentity(diagnostics, item.name(),
+                        "lineItems[" + i + "].name", "\"Item\"");
+            }
         }
     }
 
