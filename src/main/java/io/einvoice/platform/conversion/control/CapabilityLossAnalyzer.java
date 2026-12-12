@@ -4,6 +4,7 @@ import io.einvoice.platform.documents.entity.BusinessDocument;
 import io.einvoice.platform.documents.entity.CanonicalInvoice;
 import io.einvoice.platform.documents.entity.CanonicalOrder;
 import io.einvoice.platform.documents.entity.InvoiceTypeCode;
+import io.einvoice.platform.documents.entity.PaymentMeans;
 import io.einvoice.platform.conversion.entity.ConversionDiagnostic;
 import io.einvoice.platform.formats.entity.FormatCapability;
 import io.einvoice.platform.formats.entity.FormatDescriptor;
@@ -59,6 +60,19 @@ public class CapabilityLossAnalyzer {
         if (invoice.typeCode() == InvoiceTypeCode.CREDIT_NOTE && !target.supports(FormatCapability.CREDIT_NOTE)) {
             warnings.add(ConversionDiagnostic.warning("LOSS_CREDIT_NOTE_TYPE", "typeCode",
                     target.displayName() + " is a payment/invoice format that cannot distinguish a Credit Note (381)."));
+        }
+        if (invoice.paymentMeans() != null
+                && invoice.paymentMeans().paymentMeansCode() != null
+                && !invoice.paymentMeans().paymentMeansCode().isBlank()
+                && !PaymentMeans.CODE_CREDIT_TRANSFER.equals(invoice.paymentMeans().paymentMeansCode().trim())
+                && !target.supports(FormatCapability.PAYMENT_MEANS_CODE)) {
+            // Only UBL/CII carry the UNCL 4461 payment-means code; the other
+            // codecs hardcode 30 (credit transfer) on parse, so e.g. a SEPA
+            // code 58 would be silently downgraded without this warning.
+            warnings.add(ConversionDiagnostic.warning("LOSS_PAYMENT_MEANS_CODE", "paymentMeans.paymentMeansCode",
+                    target.displayName() + " does not carry a payment-means code; code "
+                            + invoice.paymentMeans().paymentMeansCode().trim()
+                            + " will be downgraded to " + PaymentMeans.CODE_CREDIT_TRANSFER + " (credit transfer)."));
         }
         if (invoice.seller() != null && invoice.seller().electronicAddress() != null
                 && !target.supports(FormatCapability.ELECTRONIC_ADDRESS)) {
