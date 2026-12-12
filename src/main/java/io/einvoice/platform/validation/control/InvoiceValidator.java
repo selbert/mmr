@@ -40,6 +40,13 @@ import java.util.regex.Pattern;
  * - Allowances & charges (amounts, percentages, tax rates)
  * - Monetary totals cross-checks (lines -> net -> tax -> gross -> payable)
  * - Payment means & terms (IBAN Mod-97, ISO 9362 BIC, QR-IBAN/QRR consistency, QRR Mod-10, SCOR ISO 11649)
+ *
+ * Severity policy (strict by default, maintainer decision 2026-12-12): arithmetic
+ * inconsistencies beyond rounding tolerance, invalid payment identifiers
+ * (IBAN/QRR/SCOR checksums, QRR without QR-IBAN), negative payable on a
+ * non-credit-note, missing invoice number and empty lines are ERRORs and
+ * block conversion unless the caller explicitly opts into best-effort
+ * conversion (failOnValidationError=false).
  */
 @ApplicationScoped
 public class InvoiceValidator implements DocumentValidator {
@@ -82,7 +89,7 @@ public class InvoiceValidator implements DocumentValidator {
 
     private void validateHeaderAndDates(CanonicalInvoice invoice, List<ConversionDiagnostic> diagnostics) {
         if (isBlank(invoice.documentNumber())) {
-            diagnostics.add(ConversionDiagnostic.warning("MISSING_INVOICE_NUMBER", "documentNumber",
+            diagnostics.add(ConversionDiagnostic.error("MISSING_INVOICE_NUMBER", "documentNumber",
                     "Invoice number (BT-1) is missing; target formats may substitute a generated placeholder."));
         }
         if (invoice.issueDate() == null) {
@@ -176,6 +183,23 @@ public class InvoiceValidator implements DocumentValidator {
                     "Line items list must not be null."));
             return;
         }
+        if (lineItems.isEmpty()) {
+            // A payment-slip source (Swiss QR-bill) legitimately carries no line
+            // items. With Swico billing info it carries a line-extension total;
+            // without it, the net/tax split is unknown and totals carry only a
+            // positive payable amount. Either is material content; an invoice
+            // with neither lines nor any positive total is materially empty.
+            MonetaryTotals totals = invoice.totals();
+            boolean hasLineTotal = totals != null && totals.lineExtensionAmount() != null
+                    && totals.lineExtensionAmount().compareTo(BigDecimal.ZERO) != 0;
+            boolean hasPayable = totals != null && totals.payableAmount() != null
+                    && totals.payableAmount().compareTo(BigDecimal.ZERO) > 0;
+            if (!hasLineTotal && !hasPayable) {
+                diagnostics.add(ConversionDiagnostic.error("EMPTY_INVOICE_LINES", "lineItems",
+                        "Invoice must contain at least one line item (BG-25)."));
+            }
+            return;
+        }
         for (int i = 0; i < lineItems.size(); i++) {
             LineItem item = lineItems.get(i);
             String path = "lineItems[" + i + "]";
@@ -236,7 +260,7 @@ public class InvoiceValidator implements DocumentValidator {
                     }
                 }
                 if (expected.subtract(item.lineExtensionAmount()).abs().compareTo(ROUNDING_TOLERANCE) > 0) {
-                    diagnostics.add(ConversionDiagnostic.warning("LINE_AMOUNT_MISMATCH", path + ".lineExtensionAmount",
+                    diagnostics.add(ConversionDiagnostic.error("LINE_AMOUNT_MISMATCH", path + ".lineExtensionAmount",
                             "Line net amount (" + item.lineExtensionAmount() + ") differs from quantity * unitPrice (" + expected + ")."));
                 }
             }
@@ -317,7 +341,7 @@ public class InvoiceValidator implements DocumentValidator {
                         .multiply(ts.ratePercent())
                         .divide(HUNDRED, 2, RoundingMode.HALF_UP);
                 if (expectedTax.subtract(ts.taxAmount()).abs().compareTo(ROUNDING_TOLERANCE) > 0) {
-                    diagnostics.add(ConversionDiagnostic.warning("TAX_CALCULATION_MISMATCH", path + ".taxAmount",
+                    diagnostics.add(ConversionDiagnostic.error("TAX_CALCULATION_MISMATCH", path + ".taxAmount",
                             "Tax amount (" + ts.taxAmount() + ") differs from taxableAmount * rate (" + expectedTax + ")."));
                 }
             }
@@ -333,7 +357,7 @@ public class InvoiceValidator implements DocumentValidator {
         }
 
         if (invoice.typeCode() != InvoiceTypeCode.CREDIT_NOTE && totals.payableAmount().compareTo(BigDecimal.ZERO) < 0) {
-            diagnostics.add(ConversionDiagnostic.warning("NEGATIVE_PAYABLE_AMOUNT", "totals.payableAmount",
+            diagnostics.add(ConversionDiagnostic.error("NEGATIVE_PAYABLE_AMOUNT", "totals.payableAmount",
                     "Payable amount (" + totals.payableAmount() + ") is negative on a non-credit-note invoice."));
         }
 
@@ -345,7 +369,7 @@ public class InvoiceValidator implements DocumentValidator {
                     .filter(v -> v != null)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             if (sumLines.subtract(totals.lineExtensionAmount()).abs().compareTo(ROUNDING_TOLERANCE) > 0) {
-                diagnostics.add(ConversionDiagnostic.warning("LINE_TOTAL_MISMATCH", "totals.lineExtensionAmount",
+                diagnostics.add(ConversionDiagnostic.error("LINE_TOTAL_MISMATCH", "totals.lineExtensionAmount",
                         "Sum of line net amounts (" + sumLines + ") differs from declared lineExtensionAmount ("
                                 + totals.lineExtensionAmount() + ")."));
             }
@@ -356,7 +380,7 @@ public class InvoiceValidator implements DocumentValidator {
             BigDecimal charges = totals.chargeTotalAmount() != null ? totals.chargeTotalAmount() : BigDecimal.ZERO;
             BigDecimal expectedNet = totals.lineExtensionAmount().subtract(allowances).add(charges);
             if (expectedNet.subtract(totals.taxExclusiveAmount()).abs().compareTo(ROUNDING_TOLERANCE) > 0) {
-                diagnostics.add(ConversionDiagnostic.warning("TAX_EXCLUSIVE_MISMATCH", "totals.taxExclusiveAmount",
+                diagnostics.add(ConversionDiagnostic.error("TAX_EXCLUSIVE_MISMATCH", "totals.taxExclusiveAmount",
                         "lineExtensionAmount - allowances + charges (" + expectedNet
                                 + ") differs from taxExclusiveAmount (" + totals.taxExclusiveAmount() + ")."));
             }
@@ -365,7 +389,7 @@ public class InvoiceValidator implements DocumentValidator {
         if (totals.taxExclusiveAmount() != null && totals.taxTotalAmount() != null && totals.taxInclusiveAmount() != null) {
             BigDecimal expectedGross = totals.taxExclusiveAmount().add(totals.taxTotalAmount());
             if (expectedGross.subtract(totals.taxInclusiveAmount()).abs().compareTo(ROUNDING_TOLERANCE) > 0) {
-                diagnostics.add(ConversionDiagnostic.warning("GROSS_TOTAL_MISMATCH", "totals.taxInclusiveAmount",
+                diagnostics.add(ConversionDiagnostic.error("GROSS_TOTAL_MISMATCH", "totals.taxInclusiveAmount",
                         "taxExclusiveAmount (" + totals.taxExclusiveAmount() + ") + taxTotalAmount ("
                                 + totals.taxTotalAmount() + ") differs from taxInclusiveAmount ("
                                 + totals.taxInclusiveAmount() + ")."));
@@ -380,7 +404,7 @@ public class InvoiceValidator implements DocumentValidator {
                     .filter(v -> v != null)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             if (sumTax.subtract(totals.taxTotalAmount()).abs().compareTo(ROUNDING_TOLERANCE) > 0) {
-                diagnostics.add(ConversionDiagnostic.warning("TAX_SUBTOTAL_MISMATCH", "totals.taxTotalAmount",
+                diagnostics.add(ConversionDiagnostic.error("TAX_SUBTOTAL_MISMATCH", "totals.taxTotalAmount",
                         "Sum of tax subtotals (" + sumTax + ") differs from taxTotalAmount ("
                                 + totals.taxTotalAmount() + ")."));
             }
@@ -391,7 +415,7 @@ public class InvoiceValidator implements DocumentValidator {
             BigDecimal rounding = totals.roundingAmount() != null ? totals.roundingAmount() : BigDecimal.ZERO;
             BigDecimal expectedPayable = totals.taxInclusiveAmount().subtract(prepaid).add(rounding);
             if (expectedPayable.subtract(totals.payableAmount()).abs().compareTo(ROUNDING_TOLERANCE) > 0) {
-                diagnostics.add(ConversionDiagnostic.warning("PAYABLE_AMOUNT_MISMATCH", "totals.payableAmount",
+                diagnostics.add(ConversionDiagnostic.error("PAYABLE_AMOUNT_MISMATCH", "totals.payableAmount",
                         "taxInclusiveAmount - prepaid + rounding (" + expectedPayable
                                 + ") differs from payableAmount (" + totals.payableAmount() + ")."));
             }
@@ -407,7 +431,7 @@ public class InvoiceValidator implements DocumentValidator {
             if (!isBlank(pm.bankAccount().iban())) {
                 iban = pm.bankAccount().normalizedIban();
                 if (!SwissQrReferenceUtils.isValidIban(iban)) {
-                    diagnostics.add(ConversionDiagnostic.warning("INVALID_IBAN_CHECKSUM", "paymentMeans.bankAccount.iban",
+                    diagnostics.add(ConversionDiagnostic.error("INVALID_IBAN_CHECKSUM", "paymentMeans.bankAccount.iban",
                             "IBAN '" + iban + "' failed ISO 13616 Mod-97 checksum validation."));
                 }
             }
@@ -421,16 +445,16 @@ public class InvoiceValidator implements DocumentValidator {
         }
         if (PaymentMeans.REF_TYPE_QRR.equalsIgnoreCase(pm.referenceType()) && !isBlank(pm.paymentReference())) {
             if (!SwissQrReferenceUtils.isValidQrr(pm.paymentReference())) {
-                diagnostics.add(ConversionDiagnostic.warning("INVALID_QRR_CHECKSUM", "paymentMeans.paymentReference",
+                diagnostics.add(ConversionDiagnostic.error("INVALID_QRR_CHECKSUM", "paymentMeans.paymentReference",
                         "Swiss QRR reference '" + pm.paymentReference() + "' failed Modulo-10 recursive check digit validation."));
             }
             if (iban != null && SwissQrReferenceUtils.isValidIban(iban) && !SwissQrReferenceUtils.isQrIban(iban)) {
-                diagnostics.add(ConversionDiagnostic.warning("QRR_REQUIRES_QR_IBAN", "paymentMeans.bankAccount.iban",
+                diagnostics.add(ConversionDiagnostic.error("QRR_REQUIRES_QR_IBAN", "paymentMeans.bankAccount.iban",
                         "A Swiss QRR reference requires a Swiss QR-IBAN (IID 30000-31999), got standard IBAN: " + iban));
             }
         } else if (PaymentMeans.REF_TYPE_SCOR.equalsIgnoreCase(pm.referenceType()) && !isBlank(pm.paymentReference())) {
             if (!SwissQrReferenceUtils.isValidScor(pm.paymentReference())) {
-                diagnostics.add(ConversionDiagnostic.warning("INVALID_SCOR_CHECKSUM", "paymentMeans.paymentReference",
+                diagnostics.add(ConversionDiagnostic.error("INVALID_SCOR_CHECKSUM", "paymentMeans.paymentReference",
                         "ISO 11649 SCOR creditor reference '" + pm.paymentReference() + "' failed checksum validation."));
             }
         }
