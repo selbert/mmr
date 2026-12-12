@@ -4,10 +4,19 @@
 #
 # The native binary is produced at target/<artifact>-runner, e.g.
 # target/einvoice-converter-platform-1.0.0-SNAPSHOT-runner.
-FROM registry.access.redhat.com/ubi9/ubi-micro:9.6
-WORKDIR /work
-COPY target/*-runner /work/application
-RUN chmod 555 /work/application
+#
+# Base image is the Quarkus micro image, not plain ubi-micro: the native
+# binary dynamically links libz.so.1, which ubi-micro does not ship, so the
+# container exited immediately with
+# "/work/application: error while loading shared libraries: libz.so.1".
+# quarkus-micro-image is ubi-micro plus the libraries Quarkus native
+# binaries need.
+FROM quay.io/quarkus/quarkus-micro-image:2.0
+WORKDIR /work/
+RUN chown 1001 /work \
+  && chmod "g+rwX" /work \
+  && chown 1001:root /work
+COPY --chown=1001:root target/*-runner /work/application
 EXPOSE 8080
-USER 10001
-ENTRYPOINT ["/work/application"]
+USER 1001
+ENTRYPOINT ["./application", "-Dquarkus.http.host=0.0.0.0"]
