@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
@@ -80,7 +81,9 @@ class ValidationSecurityAndOpsE2ETest {
                 .body("errorCode", equalTo("VALIDATION_FAILED"))
                 .body("diagnostics.code", hasItems("INVALID_CURRENCY", "INVALID_IBAN_CHECKSUM", "INVALID_QRR_CHECKSUM"));
 
-        // Detailed JSON endpoint with failOnValidationError=false allows best-effort conversion while surfacing diagnostics
+        // Detailed JSON endpoint with failOnValidationError=false allows best-effort conversion while surfacing diagnostics.
+        // verified must be false: the conversion is lossy / attributes do not all survive
+        // (POST_CONVERSION_* diagnostic), so it must not claim full verification.
         String invalidXml = new String(invalidUbl, java.nio.charset.StandardCharsets.UTF_8);
         given()
                 .contentType(ContentType.JSON)
@@ -90,8 +93,9 @@ class ValidationSecurityAndOpsE2ETest {
                 .statusCode(200)
                 .body("sourceFormat", equalTo("UBL_21"))
                 .body("targetFormat", equalTo("YELLOWBILL_3"))
-                .body("verified", is(true))
-                .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH"));
+                .body("verified", is(false))
+                .body("diagnostics.code", hasItems("INVALID_CURRENCY", "LINE_TOTAL_MISMATCH"))
+                .body("diagnostics.code", hasItem(startsWith("POST_CONVERSION_")));
 
         // Invoice with dueDate < issueDate, invalid ISO country code XX, and duplicate line IDs -> 422 VALIDATION_FAILED
         String badAttributesUbl = new String(readSample("/samples/sample-ubl-21.xml"), java.nio.charset.StandardCharsets.UTF_8)
