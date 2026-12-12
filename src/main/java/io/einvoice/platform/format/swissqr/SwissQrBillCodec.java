@@ -295,8 +295,22 @@ public class SwissQrBillCodec implements FormatCodec {
         }
         if (invoice.seller() != null) {
             invoice.seller().vatId().ifPresent(vat -> {
-                String digits = vat.replaceAll("\\D", "");
-                swico.put("30", digits.length() == 9 ? digits : vat);
+                // Swico field 30 is the Swiss VAT number (9 digits). Only a
+                // Swiss VAT id (CHE-xxx.xxx.xxx MWST, or a bare 9-digit
+                // number) may be written there: stripping the country prefix
+                // from e.g. DE123456789 would re-parse as an invented Swiss
+                // VAT id (CHE-123.456.789 MWST), so omit + warn instead.
+                String trimmed = vat.trim();
+                String digits = trimmed.replaceAll("\\D", "");
+                boolean swissVat = trimmed.regionMatches(true, 0, "CHE", 0, 3)
+                        || trimmed.matches("\\d{9}");
+                if (swissVat && digits.length() == 9) {
+                    swico.put("30", digits);
+                } else {
+                    diagnostics.add(ConversionDiagnostic.warning("LOSS_SELLER_VAT_ID", "seller.taxRegistrations",
+                            "Seller VAT id '" + vat + "' is not a Swiss VAT number and cannot be carried "
+                                    + "in Swico S1 field 30; it was omitted rather than rewritten as a Swiss VAT id."));
+                }
             });
         }
         // Swico field 32 only from a genuinely known rate: an explicit tax

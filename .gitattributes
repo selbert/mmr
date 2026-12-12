@@ -1,0 +1,36 @@
+# Normalize line endings to LF in the repository and on checkout, so builds
+# and tests behave identically on Linux, macOS and Windows.
+* text=auto eol=lf
+
+# Source and documentation are always LF.
+*.java text eol=lf
+*.xml text eol=lf
+*.properties text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.sh text eol=lf
+
+# Maven wrapper script must be LF or it fails on Unix with a bad interpreter.
+# NOTE: .gitattributes cannot set the executable bit; mvnw is committed with
+# mode 100644, so CI invokes it as `bash ./mvnw` (see .github/workflows).
+mvnw text eol=lf
+mvnwDebug text eol=lf
+
+# Windows batch scripts keep CRLF, as cmd.exe expects.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Wire-format sample fixtures: Swiss QR-bill payloads and UN/EDIFACT
+# interchanges use CRLF on the wire (generated payloads already emit CRLF
+# from code). Do not let git normalize these fixtures, so a fixture that
+# intentionally contains CRLF keeps it byte-for-byte.
+src/test/resources/samples/*.txt -text
+src/test/resources/samples/*.edi -text
+
+# Binary artifacts, if ever added.
+*.jar binary
+*.png binary
+*.jpg binary
+*.pdf binary

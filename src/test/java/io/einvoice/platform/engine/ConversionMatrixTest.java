@@ -3,8 +3,10 @@ package io.einvoice.platform.engine;
 import io.einvoice.platform.model.CanonicalInvoice;
 import io.einvoice.platform.model.CanonicalOrder;
 import io.einvoice.platform.model.DocumentType;
+import io.einvoice.platform.model.common.LineItem;
 import io.einvoice.platform.model.common.OrderLineItem;
 import io.einvoice.platform.model.common.Party;
+import io.einvoice.platform.model.common.TaxSubtotal;
 import io.einvoice.platform.spi.ConversionDiagnostic;
 import io.einvoice.platform.spi.DetectionResult;
 import io.einvoice.platform.spi.DiagnosticSeverity;
@@ -140,7 +142,167 @@ class ConversionMatrixTest {
                 assertEquals(0,
                         sourceCanonical.totals().payableAmount().compareTo(roundTripped.totals().payableAmount()),
                         "Payable amount mismatch for " + sourceFormat + " -> " + targetFormat);
+
+                assertExtendedFieldsSurvive(sourceFormat, targetFormat, sourceCanonical, roundTripped);
             }
+        }
+    }
+
+    /**
+     * Extended field-preservation assertions, added after probing empirically
+     * what actually survives each conversion. Rich formats (all except the
+     * Swiss QR-bill, a summary/payment format) preserve essentially every
+     * canonical field in the samples; the QR-bill assertions are deliberately
+     * separate and document what it cannot carry.
+     */
+    private void assertExtendedFieldsSurvive(FormatId sourceFormat, FormatId targetFormat,
+                                             CanonicalInvoice src, CanonicalInvoice out) {
+        String pair = sourceFormat + " -> " + targetFormat;
+        boolean qrTarget = targetFormat == FormatId.SWISS_QR_BILL;
+        boolean qrSource = sourceFormat == FormatId.SWISS_QR_BILL;
+
+        // Document identity and references.
+        assertEquals(src.typeCode(), out.typeCode(), "Type code mismatch for " + pair);
+        assertEquals(src.issueDate(), out.issueDate(), "Issue date mismatch for " + pair);
+        assertEquals(src.dueDate(), out.dueDate(), "Due date mismatch for " + pair);
+        assertEquals(src.buyerReference(), out.buyerReference(), "Buyer reference mismatch for " + pair);
+        if (!qrTarget) {
+            assertEquals(src.orderReference(), out.orderReference(), "Order reference mismatch for " + pair);
+        }
+        // Swiss QR-bill has no order-reference field (Swico S1 carries the
+        // buyer/customer reference only), so orderReference is not asserted
+        // for a QR target.
+
+        // Party tax ids. A QR-bill carries no buyer VAT id; its seller VAT id
+        // survives only when it is a Swiss VAT number (Swico field 30).
+        if (!qrTarget) {
+            assertEquals(src.seller().vatId(), out.seller().vatId(), "Seller VAT id mismatch for " + pair);
+            assertEquals(src.buyer().vatId(), out.buyer().vatId(), "Buyer VAT id mismatch for " + pair);
+        } else if (src.seller().vatId().map(v -> v.regionMatches(true, 0, "CHE", 0, 3)).orElse(false)) {
+            assertEquals(src.seller().vatId(), out.seller().vatId(), "Swiss seller VAT id mismatch for " + pair);
+        } else {
+            // Non-Swiss seller VAT must be omitted, never rewritten as an
+            // invented Swiss VAT id (regression: DE123456789 used to come
+            // back as CHE-123.456.789 MWST).
+            assertTrue(out.seller().vatId().isEmpty(),
+                    "Non-Swiss seller VAT id must not be fabricated for " + pair + ", got " + out.seller().vatId());
+        }
+
+        // Payment means: IBAN and payment reference survive everywhere.
+        // (The payment-means code 58/SEPA is downgraded to 30 by
+        // Yellowbill/SAP/EDIFACT/QR, and SAP/EDIFACT re-parse a SCOR
+        // reference as type NON — known losses, reported for the next
+        // review cycle, so code/reference-type are only asserted where
+        // they genuinely survive: UBL and CII targets.)
+        assertNotNull(out.paymentMeans(), "Payment means lost for " + pair);
+        assertEquals(src.paymentMeans().bankAccount().iban(), out.paymentMeans().bankAccount().iban(),
+                "IBAN mismatch for " + pair);
+        assertEquals(src.paymentMeans().paymentReference(), out.paymentMeans().paymentReference(),
+                "Payment reference mismatch for " + pair);
+        if (targetFormat == FormatId.UBL_21 || targetFormat == FormatId.ZUGFERD_CII) {
+            assertEquals(src.paymentMeans().paymentMeansCode(), out.paymentMeans().paymentMeansCode(),
+                    "Payment means code mismatch for " + pair);
+            assertEquals(src.paymentMeans().referenceType(), out.paymentMeans().referenceType(),
+                    "Payment reference type mismatch for " + pair);
+        }
+
+        // Payment terms: due date and discount survive everywhere. Net days
+        // are derived from issue->due date by some codecs and dropped by
+        // others, so they are only compared when both sides carry them.
+        // The free-text description is rewritten to Swico terms by QR.
+        assertNotNull(out.paymentTerms(), "Payment terms lost for " + pair);
+        assertEquals(src.paymentTerms().dueDate(), out.paymentTerms().dueDate(),
+                "Payment terms due date mismatch for " + pair);
+        assertAmountEquals(src.paymentTerms().discountPercent(), out.paymentTerms().discountPercent(),
+                "Discount percent mismatch for " + pair);
+        assertEquals(src.paymentTerms().discountDays(), out.paymentTerms().discountDays(),
+                "Discount days mismatch for " + pair);
+        if (src.paymentTerms().netDays() != null && out.paymentTerms().netDays() != null) {
+            assertEquals(src.paymentTerms().netDays(), out.paymentTerms().netDays(),
+                    "Net days mismatch for " + pair);
+        }
+        if (!qrTarget) {
+            assertEquals(src.paymentTerms().description(), out.paymentTerms().description(),
+                    "Payment terms description mismatch for " + pair);
+        }
+
+        // Monetary totals: every field survives in all 49 conversions
+        // (QR-bill via Swico S1), compared scale-insensitively.
+        assertAmountEquals(src.totals().lineExtensionAmount(), out.totals().lineExtensionAmount(),
+                "Line extension total mismatch for " + pair);
+        assertAmountEquals(src.totals().allowanceTotalAmount(), out.totals().allowanceTotalAmount(),
+                "Allowance total mismatch for " + pair);
+        assertAmountEquals(src.totals().chargeTotalAmount(), out.totals().chargeTotalAmount(),
+                "Charge total mismatch for " + pair);
+        assertAmountEquals(src.totals().taxExclusiveAmount(), out.totals().taxExclusiveAmount(),
+                "Tax-exclusive total mismatch for " + pair);
+        assertAmountEquals(src.totals().taxTotalAmount(), out.totals().taxTotalAmount(),
+                "Tax total mismatch for " + pair);
+        assertAmountEquals(src.totals().taxInclusiveAmount(), out.totals().taxInclusiveAmount(),
+                "Tax-inclusive total mismatch for " + pair);
+
+        // Tax subtotals: count, category, rate and tax amount survive
+        // everywhere (QR-bill synthesizes a single subtotal from Swico).
+        // Taxable amount is asserted except QR -> SAP, where the
+        // synthesized summary line rounds it (1803.65 -> 1803.70).
+        assertEquals(src.taxSubtotals().size(), out.taxSubtotals().size(),
+                "Tax subtotal count mismatch for " + pair);
+        for (int i = 0; i < src.taxSubtotals().size(); i++) {
+            TaxSubtotal s = src.taxSubtotals().get(i);
+            TaxSubtotal o = out.taxSubtotals().get(i);
+            assertEquals(s.category(), o.category(), "Tax category mismatch for " + pair);
+            assertAmountEquals(s.ratePercent(), o.ratePercent(), "Tax rate mismatch for " + pair);
+            assertAmountEquals(s.taxAmount(), o.taxAmount(), "Tax amount mismatch for " + pair);
+            if (!(qrSource && targetFormat == FormatId.SAP_IDOC_INVOIC)) {
+                assertAmountEquals(s.taxableAmount(), o.taxableAmount(), "Taxable amount mismatch for " + pair);
+            }
+        }
+
+        // Allowances/charges detail: the matrix samples carry none, so this
+        // asserts the count only; Yellowbill3AllowancesChargesTest covers
+        // detail round-tripping.
+        assertEquals(src.allowancesCharges().size(), out.allowancesCharges().size(),
+                "Allowances/charges count mismatch for " + pair);
+
+        // Line items.
+        if (qrTarget) {
+            // Summary format: no line items are carried (LOSS_LINE_ITEMS).
+            assertTrue(out.lineItems().isEmpty(), "QR-bill must not carry line items for " + pair);
+        } else if (qrSource) {
+            // A summary line is synthesized from the QR totals.
+            assertEquals(1, out.lineItems().size(), "Synthesized summary line expected for " + pair);
+            assertAmountEquals(src.totals().lineExtensionAmount(),
+                    out.lineItems().getFirst().lineExtensionAmount(),
+                    "Summary line amount mismatch for " + pair);
+        } else {
+            assertEquals(src.lineItems().size(), out.lineItems().size(), "Line count mismatch for " + pair);
+            for (int i = 0; i < src.lineItems().size(); i++) {
+                LineItem s = src.lineItems().get(i);
+                LineItem o = out.lineItems().get(i);
+                assertEquals(s.name(), o.name(), "Line name mismatch for " + pair);
+                assertAmountEquals(s.quantity(), o.quantity(), "Line quantity mismatch for " + pair);
+                assertEquals(s.unitCode(), o.unitCode(), "Line unit code mismatch for " + pair);
+                assertAmountEquals(s.unitPrice(), o.unitPrice(), "Line unit price mismatch for " + pair);
+                assertAmountEquals(s.lineExtensionAmount(), o.lineExtensionAmount(),
+                        "Line amount mismatch for " + pair);
+                assertEquals(s.taxCategory(), o.taxCategory(), "Line tax category mismatch for " + pair);
+                assertAmountEquals(s.taxRatePercent(), o.taxRatePercent(), "Line tax rate mismatch for " + pair);
+                if (s.sellerItemId() != null) {
+                    assertEquals(s.sellerItemId(), o.sellerItemId(), "Seller item id mismatch for " + pair);
+                }
+                // SAP IDoc synthesizes sellerItemId "1" when the source has
+                // none — known behaviour, reported for the next review
+                // cycle, so a null source id is not asserted.
+            }
+        }
+    }
+
+    private void assertAmountEquals(BigDecimal expected, BigDecimal actual, String message) {
+        if (expected == null || actual == null) {
+            assertEquals(expected, actual, message);
+        } else {
+            assertEquals(0, expected.compareTo(actual),
+                    message + " (expected " + expected + ", got " + actual + ")");
         }
     }
 
