@@ -1,5 +1,6 @@
 package io.einvoice.platform.format.xml;
 
+import io.einvoice.platform.engine.ConversionException;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -11,6 +12,10 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.OutputKeys;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerFactory;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 import java.io.ByteArrayInputStream;
@@ -22,6 +27,15 @@ import java.util.Optional;
 
 /**
  * XXE-hardened XML DOM parsing, local-name traversal, and pretty-printed UTF-8 serialization utilities.
+ *
+ * <p>Parsing first runs a streaming (StAX) pre-scan enforcing the structural
+ * {@link XmlLimits} — maximum element depth, element count, and text-node
+ * length — aborting as soon as a limit is exceeded, before any DOM tree is
+ * built. Over-limit input fails closed with HTTP 422
+ * {@code XML_LIMIT_EXCEEDED} instead of exhausting memory or stack. The
+ * pre-scan is iterative, so deeply nested input cannot overflow the stack.
+ * DOCTYPE declarations are rejected outright, as they already were by the
+ * DOM parser configuration.
  */
 public final class XmlHelper {
 
@@ -61,6 +75,17 @@ public final class XmlHelper {
     }
 
     public static Document parse(byte[] xmlBytes) {
+        return parse(xmlBytes, XmlLimits.fromConfig());
+    }
+
+    /**
+     * Parses XML into a DOM document after enforcing the given structural
+     * limits. Over-limit input throws {@link ConversionException} with HTTP
+     * 422 {@code XML_LIMIT_EXCEEDED}; malformed or DOCTYPE-bearing input
+     * throws {@link IllegalArgumentException}, as before.
+     */
+    public static Document parse(byte[] xmlBytes, XmlLimits limits) {
+        enforceLimits(xmlBytes, limits);
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setNamespaceAware(true);
@@ -92,6 +117,102 @@ public final class XmlHelper {
         } catch (Exception e) {
             throw new IllegalArgumentException("Invalid XML payload: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Streaming structural pre-scan: counts element depth, total elements,
+     * and text-node length, aborting the moment a limit is exceeded so a
+     * hostile document is rejected after reading only a prefix of it.
+     * Attribute values are held to the same length limit as text nodes.
+     *
+     * @throws ConversionException    HTTP 422 {@code XML_LIMIT_EXCEEDED} when a limit is exceeded
+     * @throws IllegalArgumentException when the input is not well-formed XML or carries a DOCTYPE
+     */
+    public static void enforceLimits(byte[] xmlBytes, XmlLimits limits) {
+        XMLInputFactory factory = XMLInputFactory.newFactory();
+        // Permissive about namespaces: the DOM parser below stays the
+        // authority on well-formedness, this scan only bounds structure.
+        factory.setProperty(XMLInputFactory.IS_NAMESPACE_AWARE, false);
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        factory.setProperty(XMLInputFactory.IS_REPLACING_ENTITY_REFERENCES, false);
+        factory.setProperty(XMLInputFactory.IS_COALESCING, false);
+        try {
+            factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            factory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        } catch (IllegalArgumentException ignored) {
+            // Some JAXP implementations do not support these properties
+        }
+
+        XMLStreamReader reader = null;
+        try {
+            reader = factory.createXMLStreamReader(new ByteArrayInputStream(xmlBytes));
+            int depth = 0;
+            long elements = 0;
+            long textRun = 0;
+            while (reader.hasNext()) {
+                int event = reader.next();
+                switch (event) {
+                    case XMLStreamConstants.START_ELEMENT -> {
+                        depth++;
+                        elements++;
+                        textRun = 0;
+                        if (depth > limits.maxDepth()) {
+                            throw limitExceeded("element depth", limits.maxDepth(), "app.xml.max-depth");
+                        }
+                        if (elements > limits.maxElements()) {
+                            throw limitExceeded("element count", limits.maxElements(), "app.xml.max-elements");
+                        }
+                        for (int i = 0; i < reader.getAttributeCount(); i++) {
+                            String value = reader.getAttributeValue(i);
+                            if (value != null && value.length() > limits.maxTextLength()) {
+                                throw limitExceeded("attribute value length",
+                                        limits.maxTextLength(), "app.xml.max-text-length");
+                            }
+                        }
+                    }
+                    case XMLStreamConstants.END_ELEMENT -> {
+                        depth--;
+                        textRun = 0;
+                    }
+                    case XMLStreamConstants.CHARACTERS, XMLStreamConstants.CDATA,
+                            XMLStreamConstants.SPACE -> {
+                        // Character data may arrive in chunks; bound the
+                        // whole run between two tags, not each chunk.
+                        textRun += reader.getTextLength();
+                        if (textRun > limits.maxTextLength()) {
+                            throw limitExceeded("text node length",
+                                    limits.maxTextLength(), "app.xml.max-text-length");
+                        }
+                    }
+                    case XMLStreamConstants.DTD, XMLStreamConstants.ENTITY_REFERENCE ->
+                            throw new IllegalArgumentException(
+                                    "Invalid XML payload: DOCTYPE declarations are not allowed");
+                    default -> {
+                        // Start/end document, comments, processing
+                        // instructions: nothing structural to bound.
+                    }
+                }
+            }
+        } catch (ConversionException | IllegalArgumentException e) {
+            throw e;
+        } catch (XMLStreamException e) {
+            throw new IllegalArgumentException("Invalid XML payload: " + e.getMessage(), e);
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (XMLStreamException ignored) {
+                    // Nothing to release beyond the in-memory stream
+                }
+            }
+        }
+    }
+
+    private static ConversionException limitExceeded(String what, int limit, String configKey) {
+        return new ConversionException(422, "XML_LIMIT_EXCEEDED",
+                "XML " + what + " exceeds the maximum allowed value of " + limit
+                        + " (" + configKey + ")");
     }
 
     public static Document newDocument() {
