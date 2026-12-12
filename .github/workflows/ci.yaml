@@ -76,7 +76,7 @@ jobs:
             type=sha,prefix=sha-,format=short
             type=ref,event=tag
       - name: Build and push JVM image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: src/main/docker/Dockerfile.jvm
