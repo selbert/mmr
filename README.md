@@ -115,3 +115,16 @@ curl -X POST http://localhost:8080/api/v1/documents/convert/upload \
   -F "file=@src/test/resources/samples/sample-ubl-21.xml" \
   -F "targetFormat=SWISS_QR_BILL"
 ```
+
+## Versioning
+
+This project uses [Semantic Versioning](https://semver.org/) driven by
+[Conventional Commits](https://www.conventionalcommits.org/) and automated
+with [Release Please](https://github.com/googleapis/release-please): `feat`
+commits bump the minor version, `fix`/`perf` bump the patch version, and
+breaking changes (`feat!:` or a `BREAKING CHANGE:` footer) bump the major
+version. Release Please maintains a release pull request with the next
+version, the `CHANGELOG.md` entry and the `pom.xml` bump; merging it tags
+`vX.Y.Z`, publishes the GitHub Release, and CI publishes the versioned
+Docker images. See [CONTRIBUTING.md](CONTRIBUTING.md) for the commit format
+and release process.
