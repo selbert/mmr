@@ -288,12 +288,10 @@ class ConversionMatrixTest {
                         "Line amount mismatch for " + pair);
                 assertEquals(s.taxCategory(), o.taxCategory(), "Line tax category mismatch for " + pair);
                 assertAmountEquals(s.taxRatePercent(), o.taxRatePercent(), "Line tax rate mismatch for " + pair);
-                if (s.sellerItemId() != null) {
-                    assertEquals(s.sellerItemId(), o.sellerItemId(), "Seller item id mismatch for " + pair);
-                }
-                // SAP IDoc synthesizes sellerItemId "1" when the source has
-                // none — known behaviour, reported for the next review
-                // cycle, so a null source id is not asserted.
+                // Seller item id must round-trip exactly, including null:
+                // no codec may fabricate one (SAP IDoc used to synthesize
+                // it from the line id).
+                assertEquals(s.sellerItemId(), o.sellerItemId(), "Seller item id mismatch for " + pair);
             }
         }
     }
