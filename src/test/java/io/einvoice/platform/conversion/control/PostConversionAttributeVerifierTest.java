@@ -7,7 +7,11 @@ import io.einvoice.platform.documents.entity.DocumentType;
 import io.einvoice.platform.documents.entity.LineItem;
 import io.einvoice.platform.documents.entity.MonetaryTotals;
 import io.einvoice.platform.documents.entity.OrderLineItem;
+import io.einvoice.platform.documents.entity.BankAccount;
 import io.einvoice.platform.documents.entity.Party;
+import io.einvoice.platform.documents.entity.PaymentMeans;
+import io.einvoice.platform.documents.entity.PaymentTerms;
+import io.einvoice.platform.conversion.entity.ConversionDiagnostic;
 import io.einvoice.platform.documents.entity.TaxCategory;
 import io.einvoice.platform.conversion.entity.DetectionResult;
 import io.einvoice.platform.formats.entity.FormatCapability;
@@ -33,6 +37,10 @@ class PostConversionAttributeVerifierTest {
 
     /** Codec stub whose re-parse returns a fixed document (or null / throws). */
     private static FormatCodec stubCodec(BusinessDocument reparsed) {
+        return stubCodec(reparsed, List.of());
+    }
+
+    private static FormatCodec stubCodec(BusinessDocument reparsed, List<ConversionDiagnostic> parseDiagnostics) {
         return new FormatCodec() {
             @Override
             public FormatDescriptor descriptor() {
@@ -40,7 +48,8 @@ class PostConversionAttributeVerifierTest {
                         List.of(), "xml", Set.of(DocumentType.INVOICE, DocumentType.ORDER),
                         Set.of(FormatCapability.LINE_ITEMS, FormatCapability.TAX_BREAKDOWN,
                                 FormatCapability.BUYER_REFERENCE, FormatCapability.ORDER_REFERENCE,
-                                FormatCapability.CREDIT_NOTE));
+                                FormatCapability.CREDIT_NOTE, FormatCapability.BANK_ACCOUNT,
+                                FormatCapability.QR_REFERENCE, FormatCapability.PAYMENT_TERMS));
             }
 
             @Override
@@ -50,7 +59,7 @@ class PostConversionAttributeVerifierTest {
 
             @Override
             public ParseResult<? extends BusinessDocument> parse(byte[] rawContent, DocumentType documentType) {
-                return new ParseResult<>(reparsed, null, List.of());
+                return new ParseResult<>(reparsed, null, parseDiagnostics);
             }
 
             @Override
@@ -73,6 +82,11 @@ class PostConversionAttributeVerifierTest {
         return CanonicalInvoice.builder()
                 .documentNumber("INV-1")
                 .issueDate(LocalDate.of(2026, 12, 1))
+                .dueDate(LocalDate.of(2026, 12, 31))
+                .paymentMeans(new PaymentMeans("58", "RF18539007547034", "SCOR",
+                        new BankAccount("CH93 0076 2011 6238 5295 7", null, null, null), null))
+                .paymentTerms(new PaymentTerms("Net 30", LocalDate.of(2026, 12, 31), 30,
+                        new BigDecimal("2.00"), 10))
                 .currencyCode("CHF")
                 .buyerReference("BUYER-REF")
                 .orderReference("ORD-9")
@@ -148,5 +162,79 @@ class PostConversionAttributeVerifierTest {
         var outcome = verifier.verify(invoice("108.10", "100.00", "1"), new byte[0], stubCodec(out));
         assertFalse(outcome.verified());
         assertTrue(outcome.diagnostics().stream().anyMatch(d -> d.fieldPath().equals("currencyCode")));
+    }
+
+    private static CanonicalInvoice invoiceWithPayment(String iban, String reference, String referenceType,
+                                                       String code, LocalDate dueDate, Integer netDays) {
+        CanonicalInvoice base = invoice("108.10", "100.00", "1");
+        return CanonicalInvoice.builder()
+                .documentNumber(base.documentNumber()).issueDate(base.issueDate()).dueDate(dueDate)
+                .currencyCode(base.currencyCode()).buyerReference(base.buyerReference())
+                .orderReference(base.orderReference()).seller(base.seller()).buyer(base.buyer())
+                .paymentMeans(new PaymentMeans(code, reference, referenceType,
+                        new BankAccount(iban, null, null, null), null))
+                .paymentTerms(new PaymentTerms("Net 30", dueDate, netDays, new BigDecimal("2.00"), 10))
+                .lineItems(base.lineItems()).totals(base.totals()).build();
+    }
+
+    @Test
+    void paymentFieldChangesAreCaught() {
+        var src = invoice("108.10", "100.00", "1");
+        // IBAN spacing differences alone must not fail (normalized comparison).
+        assertTrue(verifier.verify(src, new byte[0], stubCodec(invoiceWithPayment(
+                "CH9300762011623852957", "RF18539007547034", "SCOR", "58",
+                LocalDate.of(2026, 12, 31), 30))).verified());
+
+        var ibanChanged = verifier.verify(src, new byte[0], stubCodec(invoiceWithPayment(
+                "CH4431999123000889012", "RF18539007547034", "SCOR", "58",
+                LocalDate.of(2026, 12, 31), 30)));
+        assertFalse(ibanChanged.verified());
+        assertTrue(ibanChanged.diagnostics().stream()
+                .anyMatch(d -> d.fieldPath().equals("paymentMeans.bankAccount.iban")));
+
+        var typeDowngraded = verifier.verify(src, new byte[0], stubCodec(invoiceWithPayment(
+                "CH9300762011623852957", "RF18539007547034", "NON", "30",
+                LocalDate.of(2026, 12, 31), 30)));
+        assertFalse(typeDowngraded.verified());
+        assertTrue(typeDowngraded.diagnostics().stream()
+                .anyMatch(d -> d.fieldPath().equals("paymentMeans.referenceType")));
+        assertTrue(typeDowngraded.diagnostics().stream()
+                .anyMatch(d -> d.fieldPath().equals("paymentMeans.paymentMeansCode")));
+    }
+
+    @Test
+    void dateAndTermsChangesAreCaught() {
+        var src = invoice("108.10", "100.00", "1");
+        var outcome = verifier.verify(src, new byte[0], stubCodec(invoiceWithPayment(
+                "CH9300762011623852957", "RF18539007547034", "SCOR", "58",
+                LocalDate.of(2027, 1, 15), null)));
+        assertFalse(outcome.verified());
+        assertTrue(outcome.diagnostics().stream().anyMatch(d -> d.fieldPath().equals("dueDate")));
+        assertTrue(outcome.diagnostics().stream().anyMatch(d -> d.fieldPath().equals("paymentTerms.dueDate")));
+        assertTrue(outcome.diagnostics().stream().anyMatch(d -> d.fieldPath().equals("paymentTerms.netDays")));
+    }
+
+    @Test
+    void lossWarningsMeanNotFullyVerified() {
+        var src = invoice("108.10", "100.00", "1");
+        var outcome = verifier.verify(src, new byte[0], stubCodec(invoice("108.10", "100.00", "1")),
+                List.of(ConversionDiagnostic.warning("LOSS_LINE_ITEMS", "lineItems", "dropped"),
+                        ConversionDiagnostic.warning("LOSS_TAX_BREAKDOWN", "taxSubtotals", "dropped")));
+        assertFalse(outcome.verified());
+        assertTrue(outcome.diagnostics().stream().anyMatch(d ->
+                d.code().equals("POST_CONVERSION_LOSSY_CONVERSION")
+                        && d.message().contains("LOSS_LINE_ITEMS")
+                        && d.message().contains("LOSS_TAX_BREAKDOWN")));
+    }
+
+    @Test
+    void reparseErrorsMeanNotVerified() {
+        var src = invoice("108.10", "100.00", "1");
+        var outcome = verifier.verify(src, new byte[0],
+                stubCodec(invoice("108.10", "100.00", "1"),
+                        List.of(ConversionDiagnostic.error("INVALID_IBAN", "paymentMeans", "bad"))));
+        assertFalse(outcome.verified());
+        assertTrue(outcome.diagnostics().stream()
+                .anyMatch(d -> d.code().equals("POST_CONVERSION_REPARSE_ERROR")));
     }
 }

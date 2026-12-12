@@ -89,9 +89,47 @@ class FullMatrixE2ETest {
                         .header("X-Source-Format", equalTo(sourceFormat))
                         .header("X-Target-Format", equalTo(targetFormat))
                         .header("X-Document-Type", equalTo("INVOICE"))
-                        .header("X-Conversion-Verified", equalTo("true"))
                         .header("Content-Disposition", containsString(targetFormat.toLowerCase()))
                         .extract().response();
+
+                // verified semantics: verified=true only for lossless conversions whose
+                // checked attributes all survived. A lossy pair (any LOSS_* warning,
+                // e.g. UBL -> ZUGFeRD/CII or anything -> Swiss QR-bill) must honestly
+                // report verified=false, never claim full verification.
+                boolean headerVerified = Boolean.parseBoolean(convertResp.header("X-Conversion-Verified"));
+                long headerWarnings = Long.parseLong(convertResp.header("X-Conversion-Warnings-Count"));
+                JsonPath detailed = given()
+                        .contentType(ContentType.JSON)
+                        .body(new ConversionRequestDto(
+                                new String(sourceBytes, StandardCharsets.UTF_8),
+                                null, targetFormat, null, null, null))
+                        .when().post("/api/v1/documents/convert/detailed")
+                        .then()
+                        .statusCode(200)
+                        .extract().jsonPath();
+                List<String> diagnosticCodes = detailed.getList("diagnostics.code", String.class);
+                boolean lossy = diagnosticCodes.stream().anyMatch(code -> code.startsWith("LOSS_"));
+                boolean postConversionIssue = diagnosticCodes.stream()
+                        .anyMatch(code -> code.startsWith("POST_CONVERSION_"));
+                assertEquals(!lossy && !postConversionIssue, detailed.getBoolean("verified"),
+                        "verified semantics mismatch for " + sourceFormat + " -> " + targetFormat
+                                + ": " + diagnosticCodes);
+                assertEquals(detailed.getBoolean("verified"), headerVerified,
+                        "X-Conversion-Verified header disagrees with detailed response for "
+                                + sourceFormat + " -> " + targetFormat);
+                assertEquals(detailed.getLong("warningCount"), headerWarnings,
+                        "X-Conversion-Warnings-Count header disagrees with detailed response for "
+                                + sourceFormat + " -> " + targetFormat);
+                if (!headerVerified) {
+                    assertTrue(headerWarnings >= 1,
+                            "verified=false must come with at least one warning for "
+                                    + sourceFormat + " -> " + targetFormat);
+                }
+                if (headerWarnings == 0) {
+                    assertTrue(headerVerified,
+                            "Lossless conversion with no warnings must verify for "
+                                    + sourceFormat + " -> " + targetFormat);
+                }
 
                 byte[] convertedBytes = convertResp.asByteArray();
                 assertTrue(convertedBytes.length > 20,
