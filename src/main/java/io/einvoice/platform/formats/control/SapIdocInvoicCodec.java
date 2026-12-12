@@ -113,11 +113,15 @@ public class SapIdocInvoicCodec implements FormatCodec {
         String buyerVat = null;
         Element k01 = XmlHelper.firstChild(idoc, "E1EDK01");
         if (k01 != null) {
-            builder.currencyCode(CodecUtils.nonBlankOrDefault(XmlHelper.text(k01, "CURCY"), "EUR"));
+            String rawCurrency = XmlHelper.text(k01, "CURCY");
+            CodecUtils.warnDefaultedIdentity(diagnostics, rawCurrency, "currencyCode", "\"EUR\"");
+            builder.currencyCode(CodecUtils.nonBlankOrDefault(rawCurrency, "EUR"));
             builder.documentNumber(XmlHelper.text(k01, "BELNR"));
-            builder.typeCode(InvoiceTypeCode.fromUnCode(XmlHelper.text(k01, "BSART")));
+            builder.typeCode(CodecUtils.parseTypeCode(XmlHelper.text(k01, "BSART"), diagnostics));
             sellerVat = XmlHelper.text(k01, "EIGENUINR");
             buyerVat = XmlHelper.text(k01, "KUNDEUINR");
+        } else {
+            builder.typeCode(CodecUtils.parseTypeCode(null, diagnostics));
         }
 
         // References (E1EDK02)
@@ -212,8 +216,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
         }
         if (bankAccount != null || paymentRef != null) {
             builder.paymentMeans(new PaymentMeans(PaymentMeans.CODE_CREDIT_TRANSFER, paymentRef,
-                    paymentRef != null && paymentRef.replaceAll("\\s+", "").matches("\\d{27}")
-                            ? PaymentMeans.REF_TYPE_QRR : PaymentMeans.REF_TYPE_NON,
+                    SwissQrReferenceUtils.inferReferenceType(paymentRef),
                     bankAccount, null));
         }
 
@@ -262,6 +265,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
 
         // Line items (E1EDP01)
         int lineIdx = 1;
+        int linePos = 0;
         for (Element p01 : XmlHelper.children(idoc, "E1EDP01")) {
             String id = CodecUtils.nonBlankOrDefault(XmlHelper.text(p01, "POSEX"), String.valueOf(lineIdx++));
             BigDecimal qty = CodecUtils.parseDecimal(XmlHelper.text(p01, "MENGE"));
@@ -305,7 +309,13 @@ public class SapIdocInvoicCodec implements FormatCodec {
                 }
             }
             if (unitPrice == null && netwr != null && qty != null && qty.compareTo(BigDecimal.ZERO) != 0) {
+                // No E1EDP26 unit price segment: derive net/qty, but say so —
+                // the rounded quotient is not source data.
                 unitPrice = netwr.divide(qty, 2, RoundingMode.HALF_UP);
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                        "lineItems[" + linePos + "].unitPrice",
+                        "SAP IDoc line " + id + " carries no unit price (E1EDP26); derived "
+                                + unitPrice.toPlainString() + " as net amount / quantity"));
             }
 
             BigDecimal taxRate = null;
@@ -321,6 +331,7 @@ public class SapIdocInvoicCodec implements FormatCodec {
                     qty, unit, unitPrice, BigDecimal.ONE, netwr,
                     sellerItemId, buyerItemId, stdItemId, taxCat, taxRate, List.of(), orderLineRef
             ));
+            linePos++;
         }
 
         // Header Taxes (E1EDK04)
@@ -349,15 +360,31 @@ public class SapIdocInvoicCodec implements FormatCodec {
             }
         }
 
+        int taxIdx = 0;
         for (Element k04 : XmlHelper.children(idoc, "E1EDK04")) {
             BigDecimal rate = CodecUtils.parseDecimal(XmlHelper.text(k04, "MSATZ"));
             BigDecimal taxAmt = CodecUtils.parseDecimal(XmlHelper.text(k04, "MWSBT"));
-            BigDecimal basis = (taxAmt != null && rate != null && rate.compareTo(BigDecimal.ZERO) > 0)
-                    ? taxAmt.multiply(BigDecimal.valueOf(100)).divide(rate, 2, RoundingMode.HALF_UP)
-                    : headerNet;
+            // E1EDK04 carries rate and tax amount but no taxable basis.
+            // Reverse-engineer it only when that is mathematically determined
+            // (rate > 0), and warn; never substitute the header net, which is
+            // wrong whenever more than one rate applies.
+            BigDecimal basis = null;
+            if (taxAmt != null && rate != null && rate.compareTo(BigDecimal.ZERO) > 0) {
+                basis = taxAmt.multiply(BigDecimal.valueOf(100)).divide(rate, 2, RoundingMode.HALF_UP);
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_VALUE_DEFAULTED",
+                        "taxSubtotals[" + taxIdx + "].taxableAmount",
+                        "SAP IDoc E1EDK04 carries no taxable basis; derived "
+                                + basis.toPlainString() + " from tax amount and rate"));
+            } else {
+                diagnostics.add(ConversionDiagnostic.warning("MISSING_NUMERIC_VALUE",
+                        "taxSubtotals[" + taxIdx + "].taxableAmount",
+                        "SAP IDoc E1EDK04 carries no taxable basis and it cannot be derived "
+                                + "(missing/zero rate or tax amount); left empty"));
+            }
             TaxCategory cat = rate != null && rate.compareTo(BigDecimal.ZERO) == 0
                     ? TaxCategory.ZERO_RATED : TaxCategory.STANDARD;
             builder.addTaxSubtotal(new TaxSubtotal(basis, taxAmt, cat, rate, null));
+            taxIdx++;
         }
 
         builder.totals(new MonetaryTotals(
@@ -375,8 +402,16 @@ public class SapIdocInvoicCodec implements FormatCodec {
             throw new IllegalArgumentException("SAP IDoc INVOIC codec currently supports INVOICE documents only");
         }
         List<ConversionDiagnostic> diagnostics = new ArrayList<>();
-        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics);
+        CodecUtils.warnOnMissingValuesToSerialize(invoice, diagnostics, "EUR");
         CodecUtils.warnIfLineAllowancesUnsupported(invoice, diagnostics, "SAP IDoc INVOIC");
+        CodecUtils.warnIfTypeCodeCollapsed(invoice, diagnostics, "SAP IDoc INVOIC");
+        CodecUtils.warnIfTaxCategoryCollapsed(invoice, diagnostics, "SAP IDoc INVOIC");
+        if (invoice.seller() == null || invoice.seller().partyId() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "seller.partyId", "\"SENDER\"");
+        }
+        if (invoice.buyer() == null || invoice.buyer().partyId() == null) {
+            CodecUtils.warnDefaultedIdentity(diagnostics, null, "buyer.partyId", "\"RECEIVER\"");
+        }
         Document doc = XmlHelper.newDocument();
 
         Element root = doc.createElement("INVOIC02");
@@ -447,9 +482,11 @@ public class SapIdocInvoicCodec implements FormatCodec {
         }
 
         // Taxes (E1EDK04)
-        for (TaxSubtotal ts : CodecUtils.effectiveTaxSubtotals(invoice, diagnostics)) {
+        List<TaxSubtotal> taxSubtotals = CodecUtils.effectiveTaxSubtotals(invoice, diagnostics);
+        for (int i = 0; i < taxSubtotals.size(); i++) {
+            TaxSubtotal ts = taxSubtotals.get(i);
             Element k04 = appendSegment(doc, idoc, "E1EDK04");
-            XmlHelper.append(doc, k04, "MWSKZ", ts.category().code());
+            XmlHelper.append(doc, k04, "MWSKZ", CodecUtils.taxCategoryCodeOrDefault(ts, diagnostics, i));
             XmlHelper.append(doc, k04, "MSATZ", CodecUtils.formatRate(ts.ratePercent()));
             XmlHelper.append(doc, k04, "MWSBT", CodecUtils.formatAmount(ts.taxAmount()));
         }
@@ -509,9 +546,15 @@ public class SapIdocInvoicCodec implements FormatCodec {
                 XmlHelper.append(doc, p02, "ZEILE", item.orderLineReference());
             }
 
+            // E1EDP19 QUALF 002 IDTNR is the seller's article number. Only
+            // write it when the source actually has one — never fabricate it
+            // from the line id. The segment still carries the item name
+            // (KTEXT) so the name survives the round-trip.
             Element p19Seller = appendSegment(doc, p01, "E1EDP19");
             XmlHelper.append(doc, p19Seller, "QUALF", "002");
-            XmlHelper.append(doc, p19Seller, "IDTNR", CodecUtils.nonBlankOrDefault(item.sellerItemId(), item.id()));
+            if (item.sellerItemId() != null && !item.sellerItemId().isBlank()) {
+                XmlHelper.append(doc, p19Seller, "IDTNR", item.sellerItemId());
+            }
             XmlHelper.append(doc, p19Seller, "KTEXT", CodecUtils.nonBlankOrDefault(item.name(), "Item"));
 
             if (item.buyerItemId() != null) {

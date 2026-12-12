@@ -42,6 +42,20 @@ class SwissQrReferenceUtilsTest {
     }
 
     @Test
+    void infersReferenceTypeOnlyForChecksumValidReferences() {
+        assertEquals("QRR", SwissQrReferenceUtils.inferReferenceType("210000000003139471430009017"));
+        assertEquals("SCOR", SwissQrReferenceUtils.inferReferenceType("RF18539007547034"));
+        assertEquals("SCOR", SwissQrReferenceUtils.inferReferenceType("RF18 5390 0754 7034"));
+        // RF prefix alone is not enough: bad check digits stay NON.
+        assertEquals("NON", SwissQrReferenceUtils.inferReferenceType("RF19539007547034"));
+        // 27 digits alone are not enough either.
+        assertEquals("NON", SwissQrReferenceUtils.inferReferenceType("210000000003139471430009018"));
+        assertEquals("NON", SwissQrReferenceUtils.inferReferenceType("MULTI-VAT-55"));
+        assertEquals("NON", SwissQrReferenceUtils.inferReferenceType(null));
+        assertEquals("NON", SwissQrReferenceUtils.inferReferenceType("  "));
+    }
+
+    @Test
     void roundTripsSwicoS1TagsIncludingEscapedSlashes() {
         Map<String, String> input = new LinkedHashMap<>();
         input.put("10", "INV/2026/001");
